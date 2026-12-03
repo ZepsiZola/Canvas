@@ -39,7 +39,7 @@
              if (this.lastStep != step) {
                  this.lastStep = step;
                  this.flushStep();
-@@ -53,46 +_,108 @@
+@@ -53,46 +_,116 @@
          public void applyAndClear(final Entity entity) {
              this.flushStep();
  
@@ -113,7 +113,14 @@
 +                Consumer<Entity> effect = effectArr[i];
 +                // Canvas start - reduce collision allocations
 +                if (this.deferredEffectMask != 0 && (this.deferredEffectMask & (1 << i)) != 0) {
-+                    effect = new RecordedEffect(net.minecraft.core.BlockPos.of(this.deferredEffectPositions[i]), APPLY_ORDER[i].effect());
++                    // recorded effects are immutable, so the last one of this type is reused while the position stays
++                    // the same, which it does every tick for an entity that is not moving
++                    final long position = this.deferredEffectPositions[i];
++                    RecordedEffect recorded = this.lastRecordedEffects[i];
++                    if (recorded == null || recorded.blockPos().asLong() != position) {
++                        recorded = this.lastRecordedEffects[i] = new RecordedEffect(net.minecraft.core.BlockPos.of(position), APPLY_ORDER[i].effect());
++                    }
++                    effect = recorded;
 +                }
 +                // Canvas end - reduce collision allocations
 +                if (effect != null) {
@@ -153,6 +160,7 @@
 +        public boolean deferRecordedEffects;
 +        private final long[] deferredEffectPositions = new long[APPLY_ORDER.length];
 +        private int deferredEffectMask;
++        private final RecordedEffect[] lastRecordedEffects = new RecordedEffect[APPLY_ORDER.length];
 +        // Canvas end - reduce collision allocations
  
          @Override

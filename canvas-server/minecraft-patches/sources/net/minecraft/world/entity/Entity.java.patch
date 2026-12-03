@@ -422,7 +422,7 @@
                      if ((insideBlock || insideFluid) && visitedBlocks.add(blockIntersection.asLong())) {
                          if (insideBlock) {
                              try {
-@@ -2019,6 +_,266 @@
+@@ -2019,6 +_,340 @@
          return iterations.get() + 1;
      }
  
@@ -438,8 +438,15 @@
 +        private double travelX;
 +        private double travelY;
 +        private double travelZ;
-+        private @Nullable AABB boxAtFrom;
++        private boolean defaultBoundingBox;
++        private boolean hasBoxAtFrom;
 +        private @Nullable EntityDimensions boxAtFromDimensions;
++        private double fromMinX;
++        private double fromMinY;
++        private double fromMinZ;
++        private double fromMaxX;
++        private double fromMaxY;
++        private double fromMaxZ;
 +        private double targetMinX;
 +        private double targetMinY;
 +        private double targetMinZ;
@@ -501,15 +508,44 @@
 +            scan = new CanvasInsideBlockScan();
 +        }
 +
-+        final AABB boxAtTarget = this.makeBoundingBox(to);
++        // makeBoundingBox(to), without creating the box when it is the one of Entity
++        final boolean defaultBoundingBox = io.canvasmc.canvas.world.entity.EntityCollisionMath.usesDefaultBoundingBox(this);
++        final double boxMinX;
++        final double boxMinY;
++        final double boxMinZ;
++        final double boxMaxX;
++        final double boxMaxY;
++        final double boxMaxZ;
++        if (defaultBoundingBox) {
++            final EntityDimensions dimensions = this.dimensions;
++            final float halfWidth = dimensions.width() / 2.0F;
++            final float height = dimensions.height();
++            boxMinX = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMin(to.x, halfWidth, true);
++            boxMinY = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMin(to.y, height, false);
++            boxMinZ = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMin(to.z, halfWidth, true);
++            boxMaxX = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMax(to.x, halfWidth, true);
++            boxMaxY = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMax(to.y, height, false);
++            boxMaxZ = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMax(to.z, halfWidth, true);
++            if (io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++                this.canvas$verifyBoundingBox(to, boxMinX, boxMinY, boxMinZ, boxMaxX, boxMaxY, boxMaxZ);
++            }
++        } else {
++            final AABB boxAtTarget = this.makeBoundingBox(to);
++            boxMinX = boxAtTarget.minX;
++            boxMinY = boxAtTarget.minY;
++            boxMinZ = boxAtTarget.minZ;
++            boxMaxX = boxAtTarget.maxX;
++            boxMaxY = boxAtTarget.maxY;
++            boxMaxZ = boxAtTarget.maxZ;
++        }
 +        // AABB#deflate(1.0E-5F) followed by the AABB constructor
 +        final double deflate = -(double)1.0E-5F;
-+        final double targetX1 = boxAtTarget.minX - deflate;
-+        final double targetY1 = boxAtTarget.minY - deflate;
-+        final double targetZ1 = boxAtTarget.minZ - deflate;
-+        final double targetX2 = boxAtTarget.maxX + deflate;
-+        final double targetY2 = boxAtTarget.maxY + deflate;
-+        final double targetZ2 = boxAtTarget.maxZ + deflate;
++        final double targetX1 = boxMinX - deflate;
++        final double targetY1 = boxMinY - deflate;
++        final double targetZ1 = boxMinZ - deflate;
++        final double targetX2 = boxMaxX + deflate;
++        final double targetY2 = boxMaxY + deflate;
++        final double targetZ2 = boxMaxZ + deflate;
 +
 +        scan.inUse = true;
 +        try {
@@ -519,7 +555,8 @@
 +            scan.travelX = to.x - from.x;
 +            scan.travelY = to.y - from.y;
 +            scan.travelZ = to.z - from.z;
-+            scan.boxAtFrom = null;
++            scan.defaultBoundingBox = defaultBoundingBox;
++            scan.hasBoxAtFrom = false;
 +            scan.boxAtFromDimensions = null;
 +            scan.targetMinX = Math.min(targetX1, targetX2);
 +            scan.targetMinY = Math.min(targetY1, targetY2);
@@ -578,7 +615,8 @@
 +            scan.inUse = false;
 +            scan.from = null;
 +            scan.to = null;
-+            scan.boxAtFrom = null;
++            scan.hasBoxAtFrom = false;
++            scan.boxAtFromDimensions = null;
 +            scan.effectCollector = null;
 +            scan.visitedBlocks = null;
 +            scan.cachedChunk = null;
@@ -664,25 +702,61 @@
 +        final float height = io.canvasmc.canvas.world.entity.EntityCollisionMath.fluidHeight(fluidState, this.level(), blockPos, this.canvas$scratchPos);
 +        final float fluidMaxY = blockPos.getY() + height;
 +
-+        // collidedWithShapeMovingFrom creates the box at the start position for every block, it only depends on the
-+        // start position and the dimensions, so it is shared within a scan
-+        AABB boxAtFrom = scan.boxAtFrom;
-+        if (boxAtFrom == null || scan.boxAtFromDimensions != this.dimensions) {
-+            boxAtFrom = scan.boxAtFrom = this.makeBoundingBox(scan.from);
-+            scan.boxAtFromDimensions = this.dimensions;
++        final boolean collided;
++        if (scan.defaultBoundingBox) {
++            // collidedWithShapeMovingFrom creates the box at the start position for every block, the default box only
++            // depends on the start position and the dimensions, so its bounds are shared within a scan
++            final EntityDimensions dimensions = this.dimensions;
++            if (!scan.hasBoxAtFrom || scan.boxAtFromDimensions != dimensions) {
++                final Vec3 from = scan.from;
++                final float halfWidth = dimensions.width() / 2.0F;
++                final float entityHeight = dimensions.height();
++                scan.fromMinX = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMin(from.x, halfWidth, true);
++                scan.fromMinY = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMin(from.y, entityHeight, false);
++                scan.fromMinZ = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMin(from.z, halfWidth, true);
++                scan.fromMaxX = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMax(from.x, halfWidth, true);
++                scan.fromMaxY = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMax(from.y, entityHeight, false);
++                scan.fromMaxZ = io.canvasmc.canvas.world.entity.EntityCollisionMath.boundingBoxMax(from.z, halfWidth, true);
++                scan.boxAtFromDimensions = dimensions;
++                scan.hasBoxAtFrom = true;
++                if (io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++                    this.canvas$verifyBoundingBox(from, scan.fromMinX, scan.fromMinY, scan.fromMinZ, scan.fromMaxX, scan.fromMaxY, scan.fromMaxZ);
++                }
++            }
++            collided = io.canvasmc.canvas.world.entity.EntityCollisionMath.collidedAlongVector(
++                scan.fromMinX, scan.fromMinY, scan.fromMinZ, scan.fromMaxX, scan.fromMaxY, scan.fromMaxZ,
++                scan.travelX, scan.travelY, scan.travelZ,
++                blockPos.getX(), blockPos.getY(), blockPos.getZ(),
++                blockPos.getX() + 1.0, fluidMaxY, blockPos.getZ() + 1.0
++            );
++        } else {
++            // an overridden makeBoundingBox may depend on more than the dimensions, create it per block like Vanilla
++            collided = io.canvasmc.canvas.world.entity.EntityCollisionMath.collidedAlongVector(
++                this.makeBoundingBox(scan.from),
++                scan.travelX, scan.travelY, scan.travelZ,
++                blockPos.getX(), blockPos.getY(), blockPos.getZ(),
++                blockPos.getX() + 1.0, fluidMaxY, blockPos.getZ() + 1.0
++            );
 +        }
-+
-+        final boolean collided = io.canvasmc.canvas.world.entity.EntityCollisionMath.collidedAlongVector(
-+            boxAtFrom,
-+            scan.travelX, scan.travelY, scan.travelZ,
-+            blockPos.getX(), blockPos.getY(), blockPos.getZ(),
-+            blockPos.getX() + 1.0, fluidMaxY, blockPos.getZ() + 1.0
-+        );
 +        if (io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
 +            final boolean expected = this.collidedWithFluid(fluidState, blockPos, scan.from, scan.to);
 +            io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.check("collidedWithFluid", collided == expected, this, blockPos.immutable(), scan.from, scan.to, collided);
 +        }
 +        return collided;
++    }
++
++    private void canvas$verifyBoundingBox(final Vec3 position, final double minX, final double minY, final double minZ, final double maxX, final double maxY, final double maxZ) {
++        final AABB expected = this.makeBoundingBox(position);
++        io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.check(
++            "makeBoundingBox",
++            io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(minX, expected.minX)
++                && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(minY, expected.minY)
++                && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(minZ, expected.minZ)
++                && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(maxX, expected.maxX)
++                && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(maxY, expected.maxY)
++                && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(maxZ, expected.maxZ),
++            this, position, expected, new double[]{minX, minY, minZ, maxX, maxY, maxZ}
++        );
 +    }
 +    // Canvas end - reduce collision allocations
 +

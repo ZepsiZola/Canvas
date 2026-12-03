@@ -14,6 +14,19 @@ import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityDimensions;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Interaction;
+import net.minecraft.world.entity.animal.pig.Pig;
+import net.minecraft.world.entity.monster.Shulker;
+import net.minecraft.world.entity.monster.zombie.Zombie;
+import net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.AbstractWindCharge;
+import net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.BreezeWindCharge;
+import net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge;
+import net.minecraft.world.entity.vehicle.boat.Boat;
+import net.minecraft.world.entity.vehicle.boat.ChestBoat;
+import net.minecraft.world.entity.vehicle.boat.Raft;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
@@ -36,6 +49,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -223,6 +237,80 @@ class CollisionOptimizationEquivalenceTest {
             }
         }
         assertFalse(flowing == 0, "no generated level had any flow");
+    }
+
+    @Test
+    void boundingBoxBoundsMatchEntityDimensions() {
+        final Random random = new Random(SEED + 7);
+        final List<EntityDimensions> dimensions = new ArrayList<>();
+        for (final EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+            dimensions.add(type.getDimensions());
+            dimensions.add(type.getDimensions().scale(0.5F));
+            dimensions.add(type.getDimensions().scale(1.7F));
+        }
+        for (int trial = 0; trial < 200_000; ++trial) {
+            final EntityDimensions dims = dimensions.get(random.nextInt(dimensions.size()));
+            final double x = position(random);
+            final double y = position(random);
+            final double z = position(random);
+            final AABB expected = dims.makeBoundingBox(x, y, z);
+            final float halfWidth = dims.width() / 2.0F;
+            final String what = dims + " at " + x + " " + y + " " + z;
+            assertSameBits(expected.minX, EntityCollisionMath.boundingBoxMin(x, halfWidth, true), "min x of " + what);
+            assertSameBits(expected.minY, EntityCollisionMath.boundingBoxMin(y, dims.height(), false), "min y of " + what);
+            assertSameBits(expected.minZ, EntityCollisionMath.boundingBoxMin(z, halfWidth, true), "min z of " + what);
+            assertSameBits(expected.maxX, EntityCollisionMath.boundingBoxMax(x, halfWidth, true), "max x of " + what);
+            assertSameBits(expected.maxY, EntityCollisionMath.boundingBoxMax(y, dims.height(), false), "max y of " + what);
+            assertSameBits(expected.maxZ, EntityCollisionMath.boundingBoxMax(z, halfWidth, true), "max z of " + what);
+        }
+    }
+
+    @Test
+    void overriddenBoxMethodsAreDetected() {
+        for (final Class<? extends Entity> type : List.of(Boat.class, ChestBoat.class, Raft.class, Pig.class, Zombie.class)) {
+            assertTrue(EntityCollisionMath.usesDefaultBoundingBox(type), type.getName());
+            assertTrue(EntityCollisionMath.usesDefaultFluidInteractionBox(type), type.getName());
+        }
+        // these override makeBoundingBox(Vec3)
+        for (final Class<? extends Entity> type : List.of(Shulker.class, Interaction.class, AbstractWindCharge.class, WindCharge.class, BreezeWindCharge.class)) {
+            assertFalse(EntityCollisionMath.usesDefaultBoundingBox(type), type.getName());
+        }
+    }
+
+    @Test
+    void fluidInteractionBoxBoundsMatchDeflate() {
+        final Random random = new Random(SEED + 8);
+        for (int trial = 0; trial < 200_000; ++trial) {
+            final double x = position(random);
+            final double y = position(random);
+            final double z = position(random);
+            final AABB bb = new AABB(x, y, z, x + nearBoundary(random) * 2.0, y + nearBoundary(random) * 2.0, z + nearBoundary(random) * 2.0);
+            final AABB expected = bb.deflate(0.001);
+            // the bounds EntityFluidInteraction#update computes
+            final double deflate = -0.001;
+            final double x1 = bb.minX - deflate;
+            final double y1 = bb.minY - deflate;
+            final double z1 = bb.minZ - deflate;
+            final double x2 = bb.maxX + deflate;
+            final double y2 = bb.maxY + deflate;
+            final double z2 = bb.maxZ + deflate;
+            assertSameBits(expected.minX, Math.min(x1, x2), "min x of " + bb);
+            assertSameBits(expected.minY, Math.min(y1, y2), "min y of " + bb);
+            assertSameBits(expected.minZ, Math.min(z1, z2), "min z of " + bb);
+            assertSameBits(expected.maxX, Math.max(x1, x2), "max x of " + bb);
+            assertSameBits(expected.maxY, Math.max(y1, y2), "max y of " + bb);
+            assertSameBits(expected.maxZ, Math.max(z1, z2), "max z of " + bb);
+        }
+    }
+
+    private static double position(final Random random) {
+        return switch (random.nextInt(5)) {
+            case 0 -> random.nextInt(64) - 32 + nearBoundary(random);
+            case 1 -> -0.0;
+            case 2 -> random.nextInt(60_000_000) - 30_000_000 + random.nextDouble();
+            case 3 -> (random.nextInt(2048) - 1024) / 32.0;
+            default -> random.nextDouble() * 512.0 - 256.0;
+        };
     }
 
     private static void assertSameBits(final double expected, final double actual, final String what) {

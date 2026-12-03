@@ -5,7 +5,9 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.material.FlowingFluid;
 import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * Allocation free versions of geometry checks used by entity movement and block effect processing.
@@ -37,12 +39,100 @@ public final class EntityCollisionMath {
         return fluidState.getHeight(level, pos);
     }
 
+    private static final ClassValue<Boolean> DEFAULT_BOUNDING_BOX = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(final Class<?> type) {
+            return !overrides(type, "makeBoundingBox", Vec3.class);
+        }
+    };
+    private static final ClassValue<Boolean> DEFAULT_FLUID_INTERACTION_BOX = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(final Class<?> type) {
+            return !overrides(type, "getFluidInteractionBox");
+        }
+    };
+
+    // whether a subclass of Entity redeclares the method, a failed lookup on Entity itself counts as overridden
+    private static boolean overrides(final Class<?> type, final String name, final Class<?>... parameters) {
+        try {
+            Entity.class.getDeclaredMethod(name, parameters);
+        } catch (final NoSuchMethodException exception) {
+            return true;
+        }
+        for (Class<?> current = type; current != null && current != Entity.class; current = current.getSuperclass()) {
+            try {
+                current.getDeclaredMethod(name, parameters);
+                return true;
+            } catch (final NoSuchMethodException ignored) {
+                // keep looking in the superclass
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the entity's {@code makeBoundingBox(Vec3)} is the one of {@link Entity}, so that
+     * {@link #boundingBoxMin} and {@link #boundingBoxMax} give the bounds of the box it would create.
+     */
+    public static boolean usesDefaultBoundingBox(final Entity entity) {
+        return DEFAULT_BOUNDING_BOX.get(entity.getClass());
+    }
+
+    public static boolean usesDefaultBoundingBox(final Class<? extends Entity> type) {
+        return DEFAULT_BOUNDING_BOX.get(type);
+    }
+
+    /**
+     * Whether the entity's {@link Entity#getFluidInteractionBox()} is the one of {@link Entity}, so that without a
+     * vehicle the fluid interaction box is the bounding box deflated by 0.001.
+     */
+    public static boolean usesDefaultFluidInteractionBox(final Entity entity) {
+        return DEFAULT_FLUID_INTERACTION_BOX.get(entity.getClass());
+    }
+
+    public static boolean usesDefaultFluidInteractionBox(final Class<? extends Entity> type) {
+        return DEFAULT_FLUID_INTERACTION_BOX.get(type);
+    }
+
+    /**
+     * Lower bound on one axis of {@code EntityDimensions#makeBoundingBox(x, y, z)}: pass the coordinate and half the
+     * width ({@code width / 2.0F}) for x and z, or the y coordinate and the height for y with {@code centered} false.
+     */
+    public static double boundingBoxMin(final double coordinate, final float extent, final boolean centered) {
+        return centered ? Math.min(coordinate - extent, coordinate + extent) : Math.min(coordinate, coordinate + extent);
+    }
+
+    /**
+     * Upper bound on one axis of {@code EntityDimensions#makeBoundingBox(x, y, z)}, see {@link #boundingBoxMin}.
+     */
+    public static double boundingBoxMax(final double coordinate, final float extent, final boolean centered) {
+        return centered ? Math.max(coordinate - extent, coordinate + extent) : Math.max(coordinate, coordinate + extent);
+    }
+
     /**
      * Same result as
      * {@code boxAtFrom.collidedAlongVector(new Vec3(travelX, travelY, travelZ), List.of(new AABB(x1, y1, z1, x2, y2, z2)))}.
      */
     public static boolean collidedAlongVector(
         final AABB boxAtFrom,
+        final double travelX, final double travelY, final double travelZ,
+        final double x1, final double y1, final double z1,
+        final double x2, final double y2, final double z2
+    ) {
+        return collidedAlongVector(
+            boxAtFrom.minX, boxAtFrom.minY, boxAtFrom.minZ, boxAtFrom.maxX, boxAtFrom.maxY, boxAtFrom.maxZ,
+            travelX, travelY, travelZ,
+            x1, y1, z1, x2, y2, z2
+        );
+    }
+
+    /**
+     * {@link #collidedAlongVector(AABB, double, double, double, double, double, double, double, double, double)} for
+     * a box given by its bounds.
+     */
+    public static boolean collidedAlongVector(
+        final double boxMinX, final double boxMinY, final double boxMinZ,
+        final double boxMaxX, final double boxMaxY, final double boxMaxZ,
         final double travelX, final double travelY, final double travelZ,
         final double x1, final double y1, final double z1,
         final double x2, final double y2, final double z2
@@ -56,9 +146,9 @@ public final class EntityCollisionMath {
         final double targetMaxZ = Math.max(z1, z2);
 
         // AABB#getCenter
-        final double fromX = Mth.lerp(0.5, boxAtFrom.minX, boxAtFrom.maxX);
-        final double fromY = Mth.lerp(0.5, boxAtFrom.minY, boxAtFrom.maxY);
-        final double fromZ = Mth.lerp(0.5, boxAtFrom.minZ, boxAtFrom.maxZ);
+        final double fromX = Mth.lerp(0.5, boxMinX, boxMaxX);
+        final double fromY = Mth.lerp(0.5, boxMinY, boxMaxY);
+        final double fromZ = Mth.lerp(0.5, boxMinZ, boxMaxZ);
 
         // Vec3#add
         final double toX = fromX + travelX;
@@ -66,9 +156,9 @@ public final class EntityCollisionMath {
         final double toZ = fromZ + travelZ;
 
         // AABB#inflate(getXsize() * 0.5 - 1.0E-7, ...) followed by the AABB constructor
-        final double inflateX = boxAtFrom.getXsize() * 0.5 - 1.0E-7;
-        final double inflateY = boxAtFrom.getYsize() * 0.5 - 1.0E-7;
-        final double inflateZ = boxAtFrom.getZsize() * 0.5 - 1.0E-7;
+        final double inflateX = (boxMaxX - boxMinX) * 0.5 - 1.0E-7;
+        final double inflateY = (boxMaxY - boxMinY) * 0.5 - 1.0E-7;
+        final double inflateZ = (boxMaxZ - boxMinZ) * 0.5 - 1.0E-7;
         final double inflatedX1 = targetMinX - inflateX;
         final double inflatedY1 = targetMinY - inflateY;
         final double inflatedZ1 = targetMinZ - inflateZ;

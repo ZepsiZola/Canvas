@@ -1,6 +1,6 @@
 --- a/net/minecraft/world/entity/EntityFluidInteraction.java
 +++ b/net/minecraft/world/entity/EntityFluidInteraction.java
-@@ -27,6 +_,12 @@
+@@ -27,6 +_,13 @@
  public class EntityFluidInteraction {
      private final List<EntityFluidInteraction.Tracker> fluidTrackers = new ArrayList<>();
      private final Reference2ObjectMap<TagKey<Fluid>, EntityFluidInteraction.CurrentAccumulator> currentAccumulators = new Reference2ObjectArrayMap<>();
@@ -8,12 +8,13 @@
 +    private boolean canvas$reduceAllocations;
 +    private BlockPos.@Nullable MutableBlockPos canvas$scratchPos;
 +    private BlockPos.@Nullable MutableBlockPos canvas$otherScratchPos;
++    private BlockPos.@Nullable MutableBlockPos canvas$mutablePos;
 +    private double @Nullable [] canvas$flow;
 +    // Canvas end - reduce collision allocations
  
      public EntityFluidInteraction(final Set<TagKey<Fluid>> fluidsWithCurrent) {
          for (TagKey<Fluid> fluid : fluidsWithCurrent) {
-@@ -35,6 +_,23 @@
+@@ -35,19 +_,84 @@
      }
  
      public boolean update(final Entity entity, final boolean ignoreCurrent) {
@@ -36,16 +37,104 @@
 +        // Canvas end - reduce collision allocations
          this.fluidTrackers.removeIf(EntityFluidInteraction.Tracker::reset);
          this.currentAccumulators.values().forEach(EntityFluidInteraction.CurrentAccumulator::reset);
++        // Canvas start - reduce collision allocations
++        final double boxMinX;
++        final double boxMinY;
++        final double boxMinZ;
++        final double boxMaxX;
++        final double boxMaxY;
++        final double boxMaxZ;
++        if (reduceAllocations && entity.getVehicle() == null && io.canvasmc.canvas.world.entity.EntityCollisionMath.usesDefaultFluidInteractionBox(entity)) {
++            // Entity#getFluidInteractionBox without a vehicle: AABB#deflate(0.001) followed by the AABB constructor
++            final AABB bb = entity.getBoundingBox();
++            final double deflate = -0.001;
++            final double x1 = bb.minX - deflate;
++            final double y1 = bb.minY - deflate;
++            final double z1 = bb.minZ - deflate;
++            final double x2 = bb.maxX + deflate;
++            final double y2 = bb.maxY + deflate;
++            final double z2 = bb.maxZ + deflate;
++            boxMinX = Math.min(x1, x2);
++            boxMinY = Math.min(y1, y2);
++            boxMinZ = Math.min(z1, z2);
++            boxMaxX = Math.max(x1, x2);
++            boxMaxY = Math.max(y1, y2);
++            boxMaxZ = Math.max(z1, z2);
++            if (io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++                final AABB expected = entity.getFluidInteractionBox();
++                io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.check(
++                    "getFluidInteractionBox",
++                    expected != null
++                        && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(boxMinX, expected.minX)
++                        && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(boxMinY, expected.minY)
++                        && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(boxMinZ, expected.minZ)
++                        && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(boxMaxX, expected.maxX)
++                        && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(boxMaxY, expected.maxY)
++                        && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(boxMaxZ, expected.maxZ),
++                    entity, expected, new double[]{boxMinX, boxMinY, boxMinZ, boxMaxX, boxMaxY, boxMaxZ}
++                );
++            }
++        } else {
++        // Canvas end - reduce collision allocations
          AABB box = entity.getFluidInteractionBox();
-@@ -69,7 +_,7 @@
+         if (box == null) {
+             return false;
+         }
++        // Canvas start - reduce collision allocations
++            boxMinX = box.minX;
++            boxMinY = box.minY;
++            boxMinZ = box.minZ;
++            boxMaxX = box.maxX;
++            boxMaxY = box.maxY;
++            boxMaxZ = box.maxZ;
++        }
++        // Canvas end - reduce collision allocations
+ 
+-        int x0 = Mth.floor(box.minX);
+-        int y0 = Mth.floor(box.minY);
+-        int z0 = Mth.floor(box.minZ);
+-        int x1 = Mth.ceil(box.maxX) - 1;
+-        int y1 = Mth.ceil(box.maxY) - 1;
+-        int z1 = Mth.ceil(box.maxZ) - 1;
++        int x0 = Mth.floor(boxMinX); // Canvas - reduce collision allocations
++        int y0 = Mth.floor(boxMinY); // Canvas - reduce collision allocations
++        int z0 = Mth.floor(boxMinZ); // Canvas - reduce collision allocations
++        int x1 = Mth.ceil(boxMaxX) - 1; // Canvas - reduce collision allocations
++        int y1 = Mth.ceil(boxMaxY) - 1; // Canvas - reduce collision allocations
++        int z1 = Mth.ceil(boxMaxZ) - 1; // Canvas - reduce collision allocations
+         if (!hasFluidAndLoaded(entity.level(), x0 - 1, y0, z0 - 1, x1 + 1, y1, z1 + 1)) {
+             return false;
+         }
+@@ -60,7 +_,17 @@
+         EntityFluidInteraction.Tracker tracker = null;
+         EntityFluidInteraction.CurrentAccumulator current = null;
+         BlockGetter level = entity.level();
+-        BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
++        // Canvas start - reduce collision allocations
++        BlockPos.MutableBlockPos mutablePos;
++        if (reduceAllocations) {
++            mutablePos = this.canvas$mutablePos;
++            if (mutablePos == null) {
++                mutablePos = this.canvas$mutablePos = new BlockPos.MutableBlockPos();
++            }
++        } else {
++            mutablePos = new BlockPos.MutableBlockPos();
++        }
++        // Canvas end - reduce collision allocations
+ 
+         for (int x = x0; x <= x1; x++) {
+             for (int y = y0; y <= y1; y++) {
+@@ -69,8 +_,8 @@
                      FluidState fluidState = level.getFluidState(mutablePos);
                      if (!fluidState.isEmpty()) {
                          double fluidBottom = mutablePos.getY();
 -                        double fluidTop = fluidBottom + fluidState.getHeight(level, mutablePos);
+-                        if (!(fluidTop < box.minY)) {
 +                        double fluidTop = fluidBottom + (reduceAllocations ? io.canvasmc.canvas.world.entity.EntityCollisionMath.fluidHeight(fluidState, level, mutablePos, scratchPos) : fluidState.getHeight(level, mutablePos)); // Canvas - reduce collision allocations
-                         if (!(fluidTop < box.minY)) {
++                        if (!(fluidTop < boxMinY)) { // Canvas - reduce collision allocations
                              Holder<Fluid> fluidType = fluidState.typeHolder();
                              if (fluidType != lastFluidType) {
+                                 lastFluidType = fluidType;
 @@ -81,13 +_,45 @@
                              }
  
