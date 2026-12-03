@@ -1,0 +1,213 @@
+--- a/net/minecraft/world/entity/EntityFluidInteraction.java
++++ b/net/minecraft/world/entity/EntityFluidInteraction.java
+@@ -27,6 +_,12 @@
+ public class EntityFluidInteraction {
+     private final List<EntityFluidInteraction.Tracker> fluidTrackers = new ArrayList<>();
+     private final Reference2ObjectMap<TagKey<Fluid>, EntityFluidInteraction.CurrentAccumulator> currentAccumulators = new Reference2ObjectArrayMap<>();
++    // Canvas start - reduce collision allocations
++    private boolean canvas$reduceAllocations;
++    private BlockPos.@Nullable MutableBlockPos canvas$scratchPos;
++    private BlockPos.@Nullable MutableBlockPos canvas$otherScratchPos;
++    private double @Nullable [] canvas$flow;
++    // Canvas end - reduce collision allocations
+ 
+     public EntityFluidInteraction(final Set<TagKey<Fluid>> fluidsWithCurrent) {
+         for (TagKey<Fluid> fluid : fluidsWithCurrent) {
+@@ -35,6 +_,23 @@
+     }
+ 
+     public boolean update(final Entity entity, final boolean ignoreCurrent) {
++        // Canvas start - reduce collision allocations
++        final boolean reduceAllocations = this.canvas$reduceAllocations = entity.canvas$reduceCollisionAllocations();
++        BlockPos.MutableBlockPos scratchPos = null;
++        BlockPos.MutableBlockPos otherScratchPos = null;
++        double[] flowOut = null;
++        if (reduceAllocations) {
++            scratchPos = this.canvas$scratchPos;
++            if (scratchPos == null) {
++                scratchPos = this.canvas$scratchPos = new BlockPos.MutableBlockPos();
++                otherScratchPos = this.canvas$otherScratchPos = new BlockPos.MutableBlockPos();
++                flowOut = this.canvas$flow = new double[3];
++            } else {
++                otherScratchPos = this.canvas$otherScratchPos;
++                flowOut = this.canvas$flow;
++            }
++        }
++        // Canvas end - reduce collision allocations
+         this.fluidTrackers.removeIf(EntityFluidInteraction.Tracker::reset);
+         this.currentAccumulators.values().forEach(EntityFluidInteraction.CurrentAccumulator::reset);
+         AABB box = entity.getFluidInteractionBox();
+@@ -69,7 +_,7 @@
+                     FluidState fluidState = level.getFluidState(mutablePos);
+                     if (!fluidState.isEmpty()) {
+                         double fluidBottom = mutablePos.getY();
+-                        double fluidTop = fluidBottom + fluidState.getHeight(level, mutablePos);
++                        double fluidTop = fluidBottom + (reduceAllocations ? io.canvasmc.canvas.world.entity.EntityCollisionMath.fluidHeight(fluidState, level, mutablePos, scratchPos) : fluidState.getHeight(level, mutablePos)); // Canvas - reduce collision allocations
+                         if (!(fluidTop < box.minY)) {
+                             Holder<Fluid> fluidType = fluidState.typeHolder();
+                             if (fluidType != lastFluidType) {
+@@ -81,13 +_,45 @@
+                             }
+ 
+                             if (x == eyeBlockX && z == eyeBlockZ && eyeY >= fluidBottom) {
+-                                double fluidTopForCamera = fluidBottom + fluidState.getHeightForCamera(level, mutablePos);
++                                double fluidTopForCamera = fluidBottom + (reduceAllocations ? canvas$heightForCamera(fluidState, level, mutablePos, scratchPos) : fluidState.getHeightForCamera(level, mutablePos)); // Canvas - reduce collision allocations
+                                 if (eyeY <= fluidTopForCamera) {
+                                     tracker.eyesInside = true;
+                                 }
+                             }
+ 
+                             tracker.height = Math.max(fluidTop - entityY, tracker.height);
++                            // Canvas start - reduce collision allocations
++                            if (current != null && reduceAllocations && fluidState.getType() instanceof net.minecraft.world.level.material.FlowingFluid flowingFluid) {
++                                flowingFluid.canvas$getFlow(level, mutablePos, fluidState, scratchPos, otherScratchPos, flowOut);
++                                double flowX = flowOut[0];
++                                double flowY = flowOut[1];
++                                double flowZ = flowOut[2];
++                                if (io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++                                    final Vec3 expected = fluidState.getFlow(level, mutablePos);
++                                    io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.check(
++                                        "getFlow",
++                                        io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(flowX, expected.x)
++                                            && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(flowY, expected.y)
++                                            && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(flowZ, expected.z),
++                                        mutablePos.immutable(), fluidState, flowX, flowY, flowZ, expected
++                                    );
++                                }
++                                current.height = Math.max(tracker.height, current.height);
++                                if (current.height < 0.4) {
++                                    // Vec3#scale
++                                    flowX = flowX * current.height;
++                                    flowY = flowY * current.height;
++                                    flowZ = flowZ * current.height;
++                                }
++
++                                current.canvas$accumulate(flowX, flowY, flowZ);
++                                // CraftBukkit start - store last lava contact location
++                                if (fluidState.is(net.minecraft.tags.FluidTags.LAVA)) {
++                                    entity.lastLavaContact = mutablePos.immutable();
++                                }
++                                // CraftBukkit end - store last lava contact location
++                            } else
++                            // Canvas end - reduce collision allocations
+                             if (current != null) {
+                                 Vec3 flow = fluidState.getFlow(level, mutablePos);
+                                 current.height = Math.max(tracker.height, current.height);
+@@ -141,7 +_,35 @@
+         return hasFluid;
+     }
+ 
++    // Canvas start - reduce collision allocations
++    // FluidState#getHeightForCamera without allocating the position above
++    private static float canvas$heightForCamera(final FluidState fluidState, final BlockGetter level, final BlockPos pos, final BlockPos.MutableBlockPos scratchPos) {
++        if (fluidState.isSource()) {
++            scratchPos.set(pos.getX(), pos.getY() + 1, pos.getZ());
++            if (level.getBlockState(scratchPos).isFaceSturdy(level, scratchPos, net.minecraft.core.Direction.DOWN)) {
++                return 1.0F;
++            }
++        }
++
++        return io.canvasmc.canvas.world.entity.EntityCollisionMath.fluidHeight(fluidState, level, pos, scratchPos);
++    }
++    // Canvas end - reduce collision allocations
++
+     private EntityFluidInteraction.Tracker getOrCreateTrackerFor(final Holder<Fluid> fluidType) {
++        // Canvas start - reduce collision allocations
++        if (this.canvas$reduceAllocations) {
++            for (int i = 0, len = this.fluidTrackers.size(); i < len; ++i) {
++                final EntityFluidInteraction.Tracker tracker = this.fluidTrackers.get(i);
++                if (tracker.fluidType.equals(fluidType)) {
++                    return tracker;
++                }
++            }
++
++            EntityFluidInteraction.Tracker tracker = new EntityFluidInteraction.Tracker(fluidType);
++            this.fluidTrackers.add(tracker);
++            return tracker;
++        }
++        // Canvas end - reduce collision allocations
+         for (EntityFluidInteraction.Tracker tracker : this.fluidTrackers) {
+             if (tracker.fluidType.equals(fluidType)) {
+                 return tracker;
+@@ -173,6 +_,18 @@
+     public double getFluidHeight(final TagKey<Fluid> fluid) {
+         double height = 0.0;
+ 
++        // Canvas start - reduce collision allocations
++        if (this.canvas$reduceAllocations) {
++            for (int i = 0, len = this.fluidTrackers.size(); i < len; ++i) {
++                final EntityFluidInteraction.Tracker tracker = this.fluidTrackers.get(i);
++                if (tracker.height > height && tracker.fluidType.is(fluid)) {
++                    height = tracker.height;
++                }
++            }
++
++            return height;
++        }
++        // Canvas end - reduce collision allocations
+         for (EntityFluidInteraction.Tracker tracker : this.fluidTrackers) {
+             if (tracker.height > height && tracker.fluidType.is(fluid)) {
+                 height = tracker.height;
+@@ -187,6 +_,18 @@
+     }
+ 
+     public boolean isEyeInFluid(final TagKey<Fluid> fluid) {
++        // Canvas start - reduce collision allocations
++        if (this.canvas$reduceAllocations) {
++            for (int i = 0, len = this.fluidTrackers.size(); i < len; ++i) {
++                final EntityFluidInteraction.Tracker tracker = this.fluidTrackers.get(i);
++                if (tracker.eyesInside && tracker.fluidType.is(fluid)) {
++                    return true;
++                }
++            }
++
++            return false;
++        }
++        // Canvas end - reduce collision allocations
+         for (EntityFluidInteraction.Tracker tracker : this.fluidTrackers) {
+             if (tracker.eyesInside && tracker.fluidType.is(fluid)) {
+                 return true;
+@@ -205,6 +_,7 @@
+             this.height = 0.0;
+             this.accumulatedCurrent = Vec3.ZERO;
+             this.currentCount = 0;
++            this.canvas$pending = false; // Canvas - reduce collision allocations
+         }
+ 
+         public void accumulate(final Vec3 flow) {
+@@ -212,7 +_,35 @@
+             this.currentCount++;
+         }
+ 
++        // Canvas start - reduce collision allocations
++        private boolean canvas$pending;
++        private double canvas$x;
++        private double canvas$y;
++        private double canvas$z;
++
++        // same sums as accumulate(Vec3), the vector is only created when it is applied
++        public void canvas$accumulate(final double x, final double y, final double z) {
++            if (!this.canvas$pending) {
++                this.canvas$x = this.accumulatedCurrent.x;
++                this.canvas$y = this.accumulatedCurrent.y;
++                this.canvas$z = this.accumulatedCurrent.z;
++                this.canvas$pending = true;
++            }
++            // Vec3#add
++            this.canvas$x = this.canvas$x + x;
++            this.canvas$y = this.canvas$y + y;
++            this.canvas$z = this.canvas$z + z;
++            this.currentCount++;
++        }
++        // Canvas end - reduce collision allocations
++
+         public void applyTo(final Entity entity, final double scale) {
++            // Canvas start - reduce collision allocations
++            if (this.canvas$pending) {
++                this.accumulatedCurrent = new Vec3(this.canvas$x, this.canvas$y, this.canvas$z);
++                this.canvas$pending = false;
++            }
++            // Canvas end - reduce collision allocations
+             if (this.currentCount != 0 && !(this.accumulatedCurrent.lengthSqr() < 1.0E-5F)) {
+                 Vec3 impulse;
+                 if (!(entity instanceof Player)) {

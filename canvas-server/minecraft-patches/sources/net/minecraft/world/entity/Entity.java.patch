@@ -1,5 +1,17 @@
 --- a/net/minecraft/world/entity/Entity.java
 +++ b/net/minecraft/world/entity/Entity.java
+@@ -411,6 +_,11 @@
+     private final List<Entity.Movement> finalMovementsThisTick = new ObjectArrayList<>();
+     private final LongSet visitedBlocks = new LongOpenHashSet();
+     protected final InsideBlockEffectApplier.StepBasedCollector insideEffectCollector = new InsideBlockEffectApplier.StepBasedCollector();
++    // Canvas start - reduce collision allocations
++    // only for short lookups that do not call back into this entity
++    protected final BlockPos.MutableBlockPos canvas$scratchPos = new BlockPos.MutableBlockPos();
++    private Entity.@Nullable CanvasInsideBlockScan canvas$insideBlockScan;
++    // Canvas end - reduce collision allocations
+     protected final InterpolationHandler interpolationHandler;
+     private CustomData customData = CustomData.EMPTY;
+     // CraftBukkit start
 @@ -984,7 +_,7 @@
          }
  
@@ -26,6 +38,337 @@
          }
  
          this.firstTick = false;
+@@ -1194,6 +_,12 @@
+ 
+     protected void checkSupportingBlock(final boolean onGround, final @Nullable Vec3 movement) {
+         if (onGround) {
++            // Canvas start - reduce collision allocations
++            if (this.canvas$reduceCollisionAllocations()) {
++                this.canvas$checkSupportingBlock(movement);
++                return;
++            }
++            // Canvas end - reduce collision allocations
+             AABB boundingBox = this.getBoundingBox();
+             AABB testArea = new AABB(boundingBox.minX, boundingBox.minY - 1.0E-6, boundingBox.minZ, boundingBox.maxX, boundingBox.minY, boundingBox.maxZ);
+             Optional<BlockPos> supportingBlock = this.level.findSupportingBlock(this, testArea);
+@@ -1214,6 +_,72 @@
+         }
+     }
+ 
++    // Canvas start - reduce collision allocations
++    public final boolean canvas$reduceCollisionAllocations() {
++        final io.canvasmc.canvas.WorldConfig config = this.level.canvasConfig();
++        return config != null && config.entities.collisionOptimizations.reduceCollisionAllocations;
++    }
++
++    // same as the onGround branch of checkSupportingBlock, keeps the current Optional when the support did not change
++    private void canvas$checkSupportingBlock(final @Nullable Vec3 movement) {
++        final AABB boundingBox = this.getBoundingBox();
++        // new AABB(boundingBox.minX, boundingBox.minY - 1.0E-6, boundingBox.minZ, boundingBox.maxX, boundingBox.minY, boundingBox.maxZ)
++        final double testY1 = boundingBox.minY - 1.0E-6;
++        final double minX = Math.min(boundingBox.minX, boundingBox.maxX);
++        final double minY = Math.min(testY1, boundingBox.minY);
++        final double minZ = Math.min(boundingBox.minZ, boundingBox.maxZ);
++        final double maxX = Math.max(boundingBox.minX, boundingBox.maxX);
++        final double maxY = Math.max(testY1, boundingBox.minY);
++        final double maxZ = Math.max(boundingBox.minZ, boundingBox.maxZ);
++        final BlockPos current = this.mainSupportingBlockPos.orElse(null);
++        BlockPos supportingBlock = this.level.canvas$findSupportingBlock(this, minX, minY, minZ, maxX, maxY, maxZ, current);
++        if (io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++            this.canvas$verifySupportingBlock(supportingBlock, minX, minY, minZ, maxX, maxY, maxZ);
++        }
++        if (supportingBlock != null || this.onGroundNoBlocks) {
++            this.mainSupportingBlockPos = this.canvas$supportingBlockOptional(supportingBlock, current);
++        } else if (movement != null) {
++            // testArea.move(-movement.x, 0.0, -movement.z) followed by the AABB constructor
++            final double moveX = -movement.x;
++            final double moveZ = -movement.z;
++            final double movedX1 = minX + moveX;
++            final double movedY1 = minY + 0.0;
++            final double movedZ1 = minZ + moveZ;
++            final double movedX2 = maxX + moveX;
++            final double movedY2 = maxY + 0.0;
++            final double movedZ2 = maxZ + moveZ;
++            supportingBlock = this.level.canvas$findSupportingBlock(
++                this,
++                Math.min(movedX1, movedX2), Math.min(movedY1, movedY2), Math.min(movedZ1, movedZ2),
++                Math.max(movedX1, movedX2), Math.max(movedY1, movedY2), Math.max(movedZ1, movedZ2),
++                current
++            );
++            if (io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++                this.canvas$verifySupportingBlock(
++                    supportingBlock,
++                    Math.min(movedX1, movedX2), Math.min(movedY1, movedY2), Math.min(movedZ1, movedZ2),
++                    Math.max(movedX1, movedX2), Math.max(movedY1, movedY2), Math.max(movedZ1, movedZ2)
++                );
++            }
++            this.mainSupportingBlockPos = this.canvas$supportingBlockOptional(supportingBlock, current);
++        }
++
++        this.onGroundNoBlocks = supportingBlock == null;
++    }
++
++    private void canvas$verifySupportingBlock(final @Nullable BlockPos found, final double minX, final double minY, final double minZ, final double maxX, final double maxY, final double maxZ) {
++        final BlockPos expected = this.level.findSupportingBlock(this, new AABB(minX, minY, minZ, maxX, maxY, maxZ)).orElse(null);
++        io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.check("findSupportingBlock", java.util.Objects.equals(found, expected), this, found, expected);
++    }
++
++    private Optional<BlockPos> canvas$supportingBlockOptional(final @Nullable BlockPos supportingBlock, final @Nullable BlockPos current) {
++        if (supportingBlock == null) {
++            return Optional.empty();
++        }
++        return supportingBlock == current ? this.mainSupportingBlockPos : Optional.of(supportingBlock);
++    }
++    // Canvas end - reduce collision allocations
++
+     public boolean onGround() {
+         return this.onGround;
+     }
+@@ -1545,6 +_,7 @@
+             boolean wasOnFire = this.isOnFire();
+             boolean wasFreezing = this.isFreezing();
+             int previousRemainingFireTicks = this.getRemainingFireTicks();
++            this.insideEffectCollector.deferRecordedEffects = this.canvas$reduceCollisionAllocations(); // Canvas - reduce collision allocations
+             this.checkInsideBlocks(movements, this.insideEffectCollector);
+             this.insideEffectCollector.applyAndClear(this);
+             if (this.isInRain()) {
+@@ -1737,6 +_,22 @@
+ 
+         final AABB currentBox = this.getBoundingBox();
+ 
++        // Canvas start - blocked downward movement fast path
++        Vec3 canvas$blockedToVerify = null;
++        if (xZero & zZero && movement.y < 0.0) {
++            final io.canvasmc.canvas.WorldConfig canvasConfig = this.level.canvasConfig();
++            if (canvasConfig != null && canvasConfig.entities.collisionOptimizations.blockedDownwardMovementFastPath) {
++                final Vec3 blocked = this.canvas$collideBlockedDownward(movement, currentBox, canvasConfig.entities.collisionOptimizations.skipEntitiesForBlockedDownwardMovement);
++                if (blocked != null) {
++                    if (!io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++                        return blocked;
++                    }
++                    canvas$blockedToVerify = blocked;
++                }
++            }
++        }
++        // Canvas end - blocked downward movement fast path
++
+         final List<VoxelShape> potentialCollisionsVoxel = new ArrayList<>();
+         final List<AABB> potentialCollisionsBB = new ArrayList<>();
+ 
+@@ -1766,6 +_,17 @@
+         );
+         potentialCollisionsBB.addAll(entityAABBs);
+         final Vec3 collided = ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.performCollisions(movement, currentBox, potentialCollisionsVoxel, potentialCollisionsBB);
++        // Canvas start - blocked downward movement fast path
++        if (canvas$blockedToVerify != null) {
++            io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.check(
++                "blockedDownwardMovementFastPath",
++                io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(canvas$blockedToVerify.x, collided.x)
++                    && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(canvas$blockedToVerify.y, collided.y)
++                    && io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(canvas$blockedToVerify.z, collided.z),
++                this, movement, currentBox, canvas$blockedToVerify, collided
++            );
++        }
++        // Canvas end - blocked downward movement fast path
+ 
+         final boolean collidedX = collided.x != movement.x;
+         final boolean collidedY = collided.y != movement.y;
+@@ -1804,6 +_,181 @@
+         // Paper end - optimise collisions
+     }
+ 
++    // Canvas start - blocked downward movement fast path
++    /**
++     * Resolves a purely downward movement against the entity's supporting block only. If that block alone stops
++     * the movement completely, the full collision would also stop it completely: collisions can only shorten a
++     * movement, and once it is zero every other block or entity gathered below the entity leaves it at zero.
++     * <p>
++     * The one way another collider changes that result is if its top surface sits within
++     * {@link ca.spottedleaf.moonrise.patches.collisions.CollisionUtil#COLLISION_EPSILON} above the entity's feet.
++     * Block shapes only use coarse fractions of a block, so with the supporting block flush against the feet no
++     * other block can be that close as long as no moving pistons or tall shapes are nearby (both make a section
++     * "special"). Entity colliders are checked unless {@code skipEntities} is set.
++     *
++     * @return the collided movement, or {@code null} to fall back to the full collision
++     */
++    private @Nullable Vec3 canvas$collideBlockedDownward(final Vec3 movement, final AABB currentBox, final boolean skipEntities) {
++        if (!this.onGround) {
++            return null;
++        }
++        final BlockPos support = this.mainSupportingBlockPos.orElse(null);
++        if (support == null) {
++            return null;
++        }
++        final Level world = this.level;
++        if (ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.LazyEntityCollisionContext.useEntityCollisionShape(world, this)) {
++            return null;
++        }
++
++        // CollisionUtil#cutDownwards followed by the AABB constructor
++        final double cutY1 = currentBox.minY + movement.y;
++        final double cutMinX = Math.min(currentBox.minX, currentBox.maxX);
++        final double cutMinY = Math.min(cutY1, currentBox.minY);
++        final double cutMinZ = Math.min(currentBox.minZ, currentBox.maxZ);
++        final double cutMaxX = Math.max(currentBox.minX, currentBox.maxX);
++        final double cutMaxY = Math.max(cutY1, currentBox.minY);
++        final double cutMaxZ = Math.max(currentBox.minZ, currentBox.maxZ);
++
++        // the full collision would add the border shape
++        if (ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.isCollidingWithBorder(world.getWorldBorder(), cutMinX, cutMaxX, cutMinZ, cutMaxZ)) {
++            return null;
++        }
++
++        // same bounds as CollisionUtil#getCollisionsForBlocksOrWorldBorder
++        final double epsilon = ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.COLLISION_EPSILON;
++        final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection(world);
++        final int minBlockX = Mth.floor(cutMinX - epsilon) - 1;
++        final int maxBlockX = Mth.floor(cutMaxX + epsilon) + 1;
++        final int minBlockY = Math.max((minSection << 4) - 1, Mth.floor(cutMinY - epsilon) - 1);
++        final int maxBlockY = Math.min((ca.spottedleaf.moonrise.common.util.WorldUtil.getMaxSection(world) << 4) + 16, Mth.floor(cutMaxY + epsilon) + 1);
++        final int minBlockZ = Mth.floor(cutMinZ - epsilon) - 1;
++        final int maxBlockZ = Mth.floor(cutMaxZ + epsilon) + 1;
++        if (minBlockY > maxBlockY) {
++            return null;
++        }
++
++        final int supportX = support.getX();
++        final int supportY = support.getY();
++        final int supportZ = support.getZ();
++        // without special colliding blocks the full collision only visits the blocks strictly inside the bounds
++        if (supportX <= minBlockX || supportX >= maxBlockX || supportY <= minBlockY || supportY >= maxBlockY || supportZ <= minBlockZ || supportZ >= maxBlockZ) {
++            return null;
++        }
++
++        final int minChunkX = minBlockX >> 4;
++        final int maxChunkX = maxBlockX >> 4;
++        final int minChunkY = minBlockY >> 4;
++        final int maxChunkY = maxBlockY >> 4;
++        final int minChunkZ = minBlockZ >> 4;
++        final int maxChunkZ = maxBlockZ >> 4;
++
++        // the full collision treats chunks owned by other regions as solid
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(world, minChunkX, minChunkZ, maxChunkX, maxChunkZ, 4)) {
++            return null;
++        }
++
++        final net.minecraft.world.level.chunk.ChunkSource chunkSource = world.getChunkSource();
++        BlockState supportState = null;
++        for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; ++chunkZ) {
++            for (int chunkX = minChunkX; chunkX <= maxChunkX; ++chunkX) {
++                final net.minecraft.world.level.chunk.ChunkAccess chunk = chunkSource.getChunk(chunkX, chunkZ, net.minecraft.world.level.chunk.status.ChunkStatus.FULL, false);
++                if (chunk == null) {
++                    return null;
++                }
++                final net.minecraft.world.level.chunk.LevelChunkSection[] sections = chunk.getSections();
++                for (int chunkY = minChunkY; chunkY <= maxChunkY; ++chunkY) {
++                    final int sectionIndex = chunkY - minSection;
++                    if (sectionIndex < 0 || sectionIndex >= sections.length) {
++                        continue;
++                    }
++                    final net.minecraft.world.level.chunk.LevelChunkSection section = sections[sectionIndex];
++                    if (section.hasOnlyAir()) {
++                        continue;
++                    }
++                    if (((ca.spottedleaf.moonrise.patches.block_counting.BlockCountingChunkSection)section).moonrise$hasSpecialCollidingBlocks()) {
++                        return null;
++                    }
++                    if (chunkX == (supportX >> 4) && chunkZ == (supportZ >> 4) && chunkY == (supportY >> 4)) {
++                        supportState = section.getStates().get((supportX & 15) | ((supportZ & 15) << 4) | ((supportY & 15) << 8));
++                    }
++                }
++            }
++        }
++        if (supportState == null || ((ca.spottedleaf.moonrise.patches.collisions.block.CollisionBlockState)supportState).moonrise$emptyContextCollisionShape()) {
++            return null;
++        }
++
++        VoxelShape supportShape = ((ca.spottedleaf.moonrise.patches.collisions.block.CollisionBlockState)supportState).moonrise$getConstantContextCollisionShape();
++        if (supportShape == null) {
++            supportShape = supportState.getCollisionShape(world, support, new ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.LazyEntityCollisionContext(this));
++        }
++        if (supportShape.isEmpty()) {
++            return null;
++        }
++
++        final double collidedY;
++        final AABB singleAABB = ((ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape)supportShape).moonrise$getSingleAABBRepresentation();
++        if (singleAABB != null) {
++            // AABB#move followed by the AABB constructor, as the full collision gathers it
++            final double movedX1 = singleAABB.minX + (double)supportX;
++            final double movedY1 = singleAABB.minY + (double)supportY;
++            final double movedZ1 = singleAABB.minZ + (double)supportZ;
++            final double movedX2 = singleAABB.maxX + (double)supportX;
++            final double movedY2 = singleAABB.maxY + (double)supportY;
++            final double movedZ2 = singleAABB.maxZ + (double)supportZ;
++            final double movedMinX = Math.min(movedX1, movedX2);
++            final double movedMinY = Math.min(movedY1, movedY2);
++            final double movedMinZ = Math.min(movedZ1, movedZ2);
++            final double movedMaxX = Math.max(movedX1, movedX2);
++            final double movedMaxY = Math.max(movedY1, movedY2);
++            final double movedMaxZ = Math.max(movedZ1, movedZ2);
++            final boolean gathered = supportShape == net.minecraft.world.phys.shapes.Shapes.block()
++                ? (cutMinX < movedMaxX && cutMaxX > movedMinX && cutMinY < movedMaxY && cutMaxY > movedMinY && cutMinZ < movedMaxZ && cutMaxZ > movedMinZ)
++                : ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersect(cutMinX, cutMinY, cutMinZ, cutMaxX, cutMaxY, cutMaxZ, movedMinX, movedMinY, movedMinZ, movedMaxX, movedMaxY, movedMaxZ);
++            if (!gathered) {
++                return null;
++            }
++            collidedY = ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.collideY(movedMinX, movedMinY, movedMinZ, movedMaxX, movedMaxY, movedMaxZ, currentBox, movement.y);
++        } else {
++            // the offsets VoxelShape#move would give the shape, as the full collision gathers it
++            final double offsetX = io.canvasmc.canvas.world.entity.EntityCollisionMath.movedShapeOffset(((ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape)supportShape).moonrise$offsetX(), (double)supportX);
++            final double offsetY = io.canvasmc.canvas.world.entity.EntityCollisionMath.movedShapeOffset(((ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape)supportShape).moonrise$offsetY(), (double)supportY);
++            final double offsetZ = io.canvasmc.canvas.world.entity.EntityCollisionMath.movedShapeOffset(((ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape)supportShape).moonrise$offsetZ(), (double)supportZ);
++            if (!ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersectNoEmpty(supportShape, offsetX, offsetY, offsetZ, cutMinX, cutMinY, cutMinZ, cutMaxX, cutMaxY, cutMaxZ)) {
++                return null;
++            }
++            collidedY = ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.collideYVoxel(supportShape, offsetX, offsetY, offsetZ, currentBox, movement.y);
++        }
++
++        // positive zero only, so that combining with other colliders could not have changed the sign
++        if (Double.doubleToRawLongBits(collidedY) != 0L) {
++            return null;
++        }
++
++        if (!skipEntities) {
++            // an entity collider only changes the result if its top is less than epsilon above the feet
++            final List<AABB> entityAABBs = new ArrayList<>();
++            ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.getEntityHardCollisions(
++                world, this, new AABB(cutMinX, cutMinY, cutMinZ, cutMaxX, cutMaxY, cutMaxZ), entityAABBs, 0, null
++            );
++            for (int i = 0, len = entityAABBs.size(); i < len; ++i) {
++                final AABB target = entityAABBs.get(i);
++                if ((currentBox.minX - target.maxX) < -epsilon && (currentBox.maxX - target.minX) > epsilon &&
++                    (currentBox.minZ - target.maxZ) < -epsilon && (currentBox.maxZ - target.minZ) > epsilon) {
++                    final double maxMove = target.maxY - currentBox.minY;
++                    if (maxMove > 0.0 && maxMove <= epsilon) {
++                        return null;
++                    }
++                }
++            }
++        }
++
++        // CollisionUtil#performCollisions leaves the zero horizontal components untouched
++        return new Vec3(movement.x, collidedY, movement.z);
++    }
++    // Canvas end - blocked downward movement fast path
++
+     private static float[] collectCandidateStepUpHeights(
+         final AABB boundingBox, final List<VoxelShape> colliders, final float maxStepHeight, final float stepHeightToSkip
+     ) {
+@@ -1913,6 +_,13 @@
+     private void checkInsideBlocks(final List<Entity.Movement> movements, final InsideBlockEffectApplier.StepBasedCollector effectCollector) {
+         if (this.isAffectedByBlocks()) {
+             LongSet visitedBlocks = this.visitedBlocks;
++            // Canvas start - reduce collision allocations
++            if (movements instanceof java.util.RandomAccess && this.canvas$reduceCollisionAllocations()) {
++                this.canvas$checkInsideBlocks(movements, effectCollector, visitedBlocks);
++                visitedBlocks.clear();
++                return;
++            }
++            // Canvas end - reduce collision allocations
+ 
+             for (Entity.Movement movement : movements) {
+                 Vec3 pos = movement.from;
 @@ -1952,6 +_,11 @@
          boolean debugEntityBlockIntersections = this.level instanceof ServerLevel serverLevel
              && serverLevel.getServer().debugSubscribers().hasAnySubscriberFor(DebugSubscriptions.ENTITY_BLOCK_INTERSECTIONS);
@@ -79,6 +422,273 @@
                      if ((insideBlock || insideFluid) && visitedBlocks.add(blockIntersection.asLong())) {
                          if (insideBlock) {
                              try {
+@@ -2019,6 +_,266 @@
+         return iterations.get() + 1;
+     }
+ 
++    // Canvas start - reduce collision allocations
++    /**
++     * Per scan state of {@link #canvas$checkInsideBlocks(Vec3, Vec3, InsideBlockEffectApplier.StepBasedCollector, LongSet, int)},
++     * kept on the entity and reused between scans.
++     */
++    private static final class CanvasInsideBlockScan {
++        private boolean inUse;
++        private Vec3 from;
++        private Vec3 to;
++        private double travelX;
++        private double travelY;
++        private double travelZ;
++        private @Nullable AABB boxAtFrom;
++        private @Nullable EntityDimensions boxAtFromDimensions;
++        private double targetMinX;
++        private double targetMinY;
++        private double targetMinZ;
++        private double targetMaxX;
++        private double targetMaxY;
++        private double targetMaxZ;
++        private boolean movedFar;
++        private boolean debugEntityBlockIntersections;
++        private int maxMovementIterations;
++        private int iterations;
++        private InsideBlockEffectApplier.StepBasedCollector effectCollector;
++        private LongSet visitedBlocks;
++        private long lastChunkPos;
++        private net.minecraft.world.level.chunk.@Nullable ChunkAccess cachedChunk;
++        private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
++    }
++
++    // same as checkInsideBlocks(List, StepBasedCollector) for random access lists, without the iterator and the
++    // travel vector of movements that are not split by axis
++    private void canvas$checkInsideBlocks(final List<Entity.Movement> movements, final InsideBlockEffectApplier.StepBasedCollector effectCollector, final LongSet visitedBlocks) {
++        for (int i = 0, len = movements.size(); i < len; ++i) {
++            final Entity.Movement movement = movements.get(i);
++            Vec3 pos = movement.from;
++            int maxMovementIterations = 16;
++            final Vec3 delta;
++            if (movement.axisDependentOriginalMovement().isPresent() && (delta = movement.to().subtract(movement.from())).lengthSqr() > 0.0) {
++                for (Direction.Axis axis : Direction.axisStepOrder(movement.axisDependentOriginalMovement().get())) {
++                    double axisMove = delta.get(axis);
++                    if (axisMove != 0.0) {
++                        Vec3 to = pos.relative(axis.getPositive(), axisMove);
++                        maxMovementIterations -= this.canvas$checkInsideBlocks(pos, to, effectCollector, visitedBlocks, maxMovementIterations);
++                        pos = to;
++                    }
++                }
++            } else {
++                maxMovementIterations -= this.canvas$checkInsideBlocks(movement.from(), movement.to(), effectCollector, visitedBlocks, 16);
++            }
++
++            if (maxMovementIterations <= 0) {
++                this.canvas$checkInsideBlocks(movement.to(), movement.to(), effectCollector, visitedBlocks, 1);
++            }
++        }
++    }
++
++    // same as checkInsideBlocks(Vec3, Vec3, StepBasedCollector, LongSet, int), without the per scan lambda state
++    // and with allocation free iteration when not travelling
++    private int canvas$checkInsideBlocks(
++        final Vec3 from,
++        final Vec3 to,
++        final InsideBlockEffectApplier.StepBasedCollector effectCollector,
++        final LongSet visitedBlocks,
++        final int maxMovementIterations
++    ) {
++        CanvasInsideBlockScan scan = this.canvas$insideBlockScan;
++        if (scan == null) {
++            scan = this.canvas$insideBlockScan = new CanvasInsideBlockScan();
++        } else if (scan.inUse) {
++            // a block effect started another scan on this entity
++            scan = new CanvasInsideBlockScan();
++        }
++
++        final AABB boxAtTarget = this.makeBoundingBox(to);
++        // AABB#deflate(1.0E-5F) followed by the AABB constructor
++        final double deflate = -(double)1.0E-5F;
++        final double targetX1 = boxAtTarget.minX - deflate;
++        final double targetY1 = boxAtTarget.minY - deflate;
++        final double targetZ1 = boxAtTarget.minZ - deflate;
++        final double targetX2 = boxAtTarget.maxX + deflate;
++        final double targetY2 = boxAtTarget.maxY + deflate;
++        final double targetZ2 = boxAtTarget.maxZ + deflate;
++
++        scan.inUse = true;
++        try {
++            scan.from = from;
++            scan.to = to;
++            // Vec3#subtract
++            scan.travelX = to.x - from.x;
++            scan.travelY = to.y - from.y;
++            scan.travelZ = to.z - from.z;
++            scan.boxAtFrom = null;
++            scan.boxAtFromDimensions = null;
++            scan.targetMinX = Math.min(targetX1, targetX2);
++            scan.targetMinY = Math.min(targetY1, targetY2);
++            scan.targetMinZ = Math.min(targetZ1, targetZ2);
++            scan.targetMaxX = Math.max(targetX1, targetX2);
++            scan.targetMaxY = Math.max(targetY1, targetY2);
++            scan.targetMaxZ = Math.max(targetZ1, targetZ2);
++            scan.movedFar = from.distanceToSqr(to) > Mth.square(0.9999900000002526);
++            scan.debugEntityBlockIntersections = this.level instanceof ServerLevel serverLevel
++                && serverLevel.getServer().debugSubscribers().hasAnySubscriberFor(DebugSubscriptions.ENTITY_BLOCK_INTERSECTIONS);
++            scan.maxMovementIterations = maxMovementIterations;
++            scan.iterations = 0;
++            scan.effectCollector = effectCollector;
++            scan.visitedBlocks = visitedBlocks;
++            scan.lastChunkPos = Long.MIN_VALUE;
++            scan.cachedChunk = null;
++
++            // BlockGetter#forEachBlockIntersectedBetween
++            if (scan.travelX * scan.travelX + scan.travelY * scan.travelY + scan.travelZ * scan.travelZ < Mth.square(1.0E-5F)) {
++                // BlockPos#betweenClosed(AABB): x changes fastest, then y, then z
++                final int startX = Mth.floor(scan.targetMinX);
++                final int startY = Mth.floor(scan.targetMinY);
++                final int startZ = Mth.floor(scan.targetMinZ);
++                final int endX = Mth.floor(scan.targetMaxX);
++                final int endY = Mth.floor(scan.targetMaxY);
++                final int endZ = Mth.floor(scan.targetMaxZ);
++                final int minX = Math.min(startX, endX);
++                final int minY = Math.min(startY, endY);
++                final int minZ = Math.min(startZ, endZ);
++                final int maxX = Math.max(startX, endX);
++                final int maxY = Math.max(startY, endY);
++                final int maxZ = Math.max(startZ, endZ);
++                final BlockPos.MutableBlockPos cursor = scan.cursor;
++                visit:
++                for (int z = minZ; z <= maxZ; ++z) {
++                    for (int y = minY; y <= maxY; ++y) {
++                        for (int x = minX; x <= maxX; ++x) {
++                            if (!this.canvas$visitInsideBlock(scan, cursor.set(x, y, z), 0)) {
++                                break visit;
++                            }
++                        }
++                    }
++                }
++            } else {
++                final CanvasInsideBlockScan movingScan = scan;
++                BlockGetter.forEachBlockIntersectedBetween(
++                    from,
++                    to,
++                    new AABB(scan.targetMinX, scan.targetMinY, scan.targetMinZ, scan.targetMaxX, scan.targetMaxY, scan.targetMaxZ),
++                    (blockIntersection, iteration) -> this.canvas$visitInsideBlock(movingScan, blockIntersection, iteration)
++                );
++            }
++
++            return scan.iterations + 1;
++        } finally {
++            scan.inUse = false;
++            scan.from = null;
++            scan.to = null;
++            scan.boxAtFrom = null;
++            scan.effectCollector = null;
++            scan.visitedBlocks = null;
++            scan.cachedChunk = null;
++        }
++    }
++
++    // same as the visitor lambda of checkInsideBlocks(Vec3, Vec3, StepBasedCollector, LongSet, int), keep in sync
++    private boolean canvas$visitInsideBlock(final CanvasInsideBlockScan scan, final BlockPos blockIntersection, final int iteration) {
++        if (!this.isAlive()) {
++            return false;
++        }
++
++        if (iteration >= scan.maxMovementIterations) {
++            return false;
++        }
++
++        scan.iterations = iteration;
++        final int chunkX = blockIntersection.getX() >> 4;
++        final int chunkZ = blockIntersection.getZ() >> 4;
++        final long chunkLongPos = ((long) chunkZ << 32) | (chunkX & 0xFFFFFFFFL);
++        if (scan.lastChunkPos != chunkLongPos) {
++            scan.lastChunkPos = chunkLongPos;
++            scan.cachedChunk = this.level.getChunkIfLoaded(chunkX, chunkZ);
++        }
++        final net.minecraft.world.level.chunk.ChunkAccess chunk = scan.cachedChunk;
++        if (chunk == null) {
++            // return as if it were air
++            return true;
++        }
++        final BlockState state = chunk.getBlockState(blockIntersection);
++        if (state.isAir()) {
++            if (scan.debugEntityBlockIntersections) {
++                this.debugBlockIntersection((ServerLevel)this.level(), blockIntersection.immutable(), false, false);
++            }
++
++            return true;
++        }
++
++        final VoxelShape intersectShape = state.getEntityInsideCollisionShape(this.level(), blockIntersection, this);
++        final boolean insideBlock = intersectShape == Shapes.block()
++            || this.collidedWithShapeMovingFrom(scan.from, scan.to, intersectShape.move(new Vec3(blockIntersection)).toAabbs());
++        final boolean insideFluid = (state.tagFlag & io.canvasmc.canvas.world.block.BlockTags.FLUID) != 0 && this.canvas$collidedWithFluid(scan, state.getFluidState(), blockIntersection);
++        if ((insideBlock || insideFluid) && scan.visitedBlocks.add(blockIntersection.asLong())) {
++            final InsideBlockEffectApplier.StepBasedCollector effectCollector = scan.effectCollector;
++            if (insideBlock) {
++                try {
++                    final boolean isPrecise = scan.movedFar || io.canvasmc.canvas.world.entity.EntityCollisionMath.intersectsBlock(
++                        scan.targetMinX, scan.targetMinY, scan.targetMinZ, scan.targetMaxX, scan.targetMaxY, scan.targetMaxZ, blockIntersection
++                    );
++                    effectCollector.advanceStep(iteration, blockIntersection); // Paper - track position inside effect was triggered on
++                    state.entityInside(this.level(), blockIntersection, this, effectCollector, isPrecise);
++                    this.onInsideBlock(state);
++                } catch (Throwable t) {
++                    CrashReport report = CrashReport.forThrowable(t, "Colliding entity with block");
++                    CrashReportCategory category = report.addCategory("Block being collided with");
++                    CrashReportCategory.populateBlockDetails(category, this.level(), blockIntersection, state);
++                    CrashReportCategory entityCategory = report.addCategory("Entity being checked for collision");
++                    this.fillCrashReportCategory(entityCategory);
++                    throw new ReportedException(report);
++                }
++            }
++
++            if (insideFluid) {
++                effectCollector.advanceStep(iteration, blockIntersection); // Paper - track position inside effect was triggered on
++                state.getFluidState().entityInside(this.level(), blockIntersection, this, effectCollector);
++            }
++
++            if (scan.debugEntityBlockIntersections) {
++                this.debugBlockIntersection((ServerLevel)this.level(), blockIntersection.immutable(), insideBlock, insideFluid);
++            }
++        }
++
++        return true;
++    }
++
++    // same as collidedWithFluid(FluidState, BlockPos, from, to) for the scan's movement
++    private boolean canvas$collidedWithFluid(final CanvasInsideBlockScan scan, final FluidState fluidState, final BlockPos blockPos) {
++        if (fluidState.isEmpty()) {
++            return false;
++        }
++
++        // Fluid#getAABB, the height is added to the block y as a float
++        final float height = io.canvasmc.canvas.world.entity.EntityCollisionMath.fluidHeight(fluidState, this.level(), blockPos, this.canvas$scratchPos);
++        final float fluidMaxY = blockPos.getY() + height;
++
++        // collidedWithShapeMovingFrom creates the box at the start position for every block, it only depends on the
++        // start position and the dimensions, so it is shared within a scan
++        AABB boxAtFrom = scan.boxAtFrom;
++        if (boxAtFrom == null || scan.boxAtFromDimensions != this.dimensions) {
++            boxAtFrom = scan.boxAtFrom = this.makeBoundingBox(scan.from);
++            scan.boxAtFromDimensions = this.dimensions;
++        }
++
++        final boolean collided = io.canvasmc.canvas.world.entity.EntityCollisionMath.collidedAlongVector(
++            boxAtFrom,
++            scan.travelX, scan.travelY, scan.travelZ,
++            blockPos.getX(), blockPos.getY(), blockPos.getZ(),
++            blockPos.getX() + 1.0, fluidMaxY, blockPos.getZ() + 1.0
++        );
++        if (io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++            final boolean expected = this.collidedWithFluid(fluidState, blockPos, scan.from, scan.to);
++            io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.check("collidedWithFluid", collided == expected, this, blockPos.immutable(), scan.from, scan.to, collided);
++        }
++        return collided;
++    }
++    // Canvas end - reduce collision allocations
++
+     private void debugBlockIntersection(final ServerLevel level, final BlockPos pos, final boolean insideBlock, final boolean insideFluid) {
+         DebugEntityBlockIntersection type;
+         if (insideFluid) {
 @@ -2033,6 +_,7 @@
      }
  
@@ -87,6 +697,19 @@
          AABB fluidAABB = fluidState.getAABB(this.level(), blockPos);
          return fluidAABB != null && this.collidedWithShapeMovingFrom(from, to, List.of(fluidAABB));
      }
+@@ -2244,6 +_,12 @@
+ 
+     public boolean isInRain() {
+         BlockPos pos = this.blockPosition();
++        // Canvas start - reduce collision allocations
++        if (this.canvas$reduceCollisionAllocations()) {
++            // BlockPos.containing of integer x and z keeps them unchanged
++            return this.level().isRainingAt(pos) || this.level().isRainingAt(this.canvas$scratchPos.set(pos.getX(), Mth.floor(this.getBoundingBox().maxY), pos.getZ()));
++        }
++        // Canvas end - reduce collision allocations
+         return this.level().isRainingAt(pos) || this.level().isRainingAt(BlockPos.containing(pos.getX(), this.getBoundingBox().maxY, pos.getZ()));
+     }
+ 
 @@ -2332,6 +_,7 @@
  
          float yt = Mth.floor(this.getY());

@@ -39,7 +39,7 @@
              if (this.lastStep != step) {
                  this.lastStep = step;
                  this.flushStep();
-@@ -53,46 +_,83 @@
+@@ -53,46 +_,108 @@
          public void applyAndClear(final Entity entity) {
              this.flushStep();
  
@@ -111,6 +111,11 @@
 +                }
 +
 +                Consumer<Entity> effect = effectArr[i];
++                // Canvas start - reduce collision allocations
++                if (this.deferredEffectMask != 0 && (this.deferredEffectMask & (1 << i)) != 0) {
++                    effect = new RecordedEffect(net.minecraft.core.BlockPos.of(this.deferredEffectPositions[i]), APPLY_ORDER[i].effect());
++                }
++                // Canvas end - reduce collision allocations
 +                if (effect != null) {
 +                    finalList.add(effect);
 +                    effectArr[i] = null;
@@ -122,13 +127,33 @@
 +                    afterList.clear();
 +                }
              }
++            this.deferredEffectMask = 0; // Canvas - reduce collision allocations
          }
  
          @Override
          public void apply(final InsideBlockEffectType type) {
 -            this.effectsInStep.put(type, recorded(type)); // Paper - track position inside effect was triggered on
++            // Canvas start - reduce collision allocations
++            if (this.deferRecordedEffects) {
++                // only the last effect of each type in a step is kept, so only remember its position and create
++                // the recorded effect once the step is flushed
++                final int ordinal = type.ordinal();
++                this.deferredEffectPositions[ordinal] = java.util.Objects.requireNonNull(this.currentBlockPos, "Cannot record effect without a current block position set").asLong();
++                this.deferredEffectMask |= 1 << ordinal;
++                return;
++            }
++            // Canvas end - reduce collision allocations
 +            effectsInStep[type.ordinal()] = recorded(type);
          }
++
++        // Canvas start - reduce collision allocations
++        /**
++         * Set by the owning entity before each block effect scan. Must not change while a step has unflushed effects.
++         */
++        public boolean deferRecordedEffects;
++        private final long[] deferredEffectPositions = new long[APPLY_ORDER.length];
++        private int deferredEffectMask;
++        // Canvas end - reduce collision allocations
  
          @Override
          public void runBefore(final InsideBlockEffectType type, final Consumer<Entity> effect) {

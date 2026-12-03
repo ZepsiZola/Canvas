@@ -353,6 +353,58 @@ public class WorldConfig extends Part {
             public boolean itemEntitiesWaitTwoSecondsForMergeCheckAlways = false;
         }
 
+        public CollisionOptimizations collisionOptimizations = new CollisionOptimizations();
+        public static class CollisionOptimizations extends Part {
+
+            {
+                option("reduceCollisionAllocations")
+                    .docs(
+                        "Removes temporary object allocations from entity movement, block collision, block effect",
+                        "(\"inside block\") and fluid checks, and from boat status checks. The calculations themselves are",
+                        "unchanged and produce identical results, only the short-lived vectors, boxes, shapes, block positions",
+                        "and iterators they used to create are avoided. Most useful with many stationary entities, for example",
+                        "boats or mobs standing on slabs or touching water. Reduces garbage collector pressure and some CPU time"
+                    );
+                option("blockedDownwardMovementFastPath")
+                    .docs(
+                        "When an entity that is not moving horizontally is pulled down by gravity onto the block it is",
+                        "already standing on, resolves the collision against that block first and skips gathering every",
+                        "other block around the entity if that block alone stops the movement. Saves a large amount of",
+                        "work for idle mobs and boats every tick. Only applies when no moving pistons or tall blocks",
+                        "(fences, walls) are nearby, the entity is not near the world border, and the area is owned by the",
+                        "current region. Nearby entities that could block the movement are still checked"
+                    );
+                option("skipEntitiesForBlockedDownwardMovement")
+                    .docs(
+                        "Requires blocked-downward-movement-fast-path. Also skips looking up other entities that the",
+                        "entity could be standing on when its supporting block already stops the downward movement. This",
+                        "removes a costly entity lookup for boats and shulkers in crowded areas. In an extremely unlikely",
+                        "case, where another boat or shulker is overlapping the entity and its top surface is less than",
+                        "0.0000001 blocks above the entity's feet, the result can differ from Vanilla by that tiny amount"
+                    );
+            }
+
+            public boolean reduceCollisionAllocations = false;
+            public boolean blockedDownwardMovementFastPath = false;
+            public boolean skipEntitiesForBlockedDownwardMovement = false;
+        }
+
+        public Boats boats = new Boats();
+        public static class Boats extends Part {
+
+            {
+                option("skipUnobservedVehicleEventAllocations")
+                    .docs(
+                        "Boats create a VehicleUpdateEvent and two Bukkit Locations every tick, even when no plugin",
+                        "listens for vehicle events. With this enabled, the events and locations are only created when a",
+                        "plugin is listening for VehicleUpdateEvent or VehicleMoveEvent. Events are still fired exactly",
+                        "as before whenever a listener is registered"
+                    );
+            }
+
+            public boolean skipUnobservedVehicleEventAllocations = false;
+        }
+
         public EntityCollisionMode entityCollisionMode = EntityCollisionMode.VANILLA;
         public enum EntityCollisionMode {
             VANILLA,

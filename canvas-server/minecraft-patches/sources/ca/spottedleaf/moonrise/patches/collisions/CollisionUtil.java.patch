@@ -1,0 +1,247 @@
+--- a/ca/spottedleaf/moonrise/patches/collisions/CollisionUtil.java
++++ b/ca/spottedleaf/moonrise/patches/collisions/CollisionUtil.java
+@@ -124,16 +_,24 @@
+ 
+     // assume !isEmpty(target) && abs(source_move) >= COLLISION_EPSILON
+     public static double collideY(final AABB target, final AABB source, final double source_move) {
+-        if ((source.minX - target.maxX) < -COLLISION_EPSILON && (source.maxX - target.minX) > COLLISION_EPSILON &&
+-            (source.minZ - target.maxZ) < -COLLISION_EPSILON && (source.maxZ - target.minZ) > COLLISION_EPSILON) {
++        // Canvas start - reduce collision allocations
++        return collideY(target.minX, target.minY, target.minZ, target.maxX, target.maxY, target.maxZ, source, source_move);
++    }
++
++    public static double collideY(final double targetMinX, final double targetMinY, final double targetMinZ,
++                                  final double targetMaxX, final double targetMaxY, final double targetMaxZ,
++                                  final AABB source, final double source_move) {
++        // Canvas end - reduce collision allocations
++        if ((source.minX - targetMaxX) < -COLLISION_EPSILON && (source.maxX - targetMinX) > COLLISION_EPSILON && // Canvas - reduce collision allocations
++            (source.minZ - targetMaxZ) < -COLLISION_EPSILON && (source.maxZ - targetMinZ) > COLLISION_EPSILON) { // Canvas - reduce collision allocations
+             if (source_move >= 0.0) {
+-                final double max_move = target.minY - source.maxY; // < 0.0 if no strict collision
++                final double max_move = targetMinY - source.maxY; // < 0.0 if no strict collision // Canvas - reduce collision allocations
+                 if (max_move < -COLLISION_EPSILON) {
+                     return source_move;
+                 }
+                 return Math.min(max_move, source_move);
+             } else {
+-                final double max_move = target.maxY - source.minY; // > 0.0 if no strict collision
++                final double max_move = targetMaxY - source.minY; // > 0.0 if no strict collision // Canvas - reduce collision allocations
+                 if (max_move > COLLISION_EPSILON) {
+                     return source_move;
+                 }
+@@ -393,17 +_,30 @@
+     }
+ 
+     public static boolean voxelShapeIntersectNoEmpty(final VoxelShape voxel, final AABB aabb) {
++        // Canvas start - reduce collision allocations
++        return voxelShapeIntersectNoEmpty(
++            voxel,
++            ((CollisionVoxelShape)voxel).moonrise$offsetX(), ((CollisionVoxelShape)voxel).moonrise$offsetY(), ((CollisionVoxelShape)voxel).moonrise$offsetZ(),
++            aabb.minX, aabb.minY, aabb.minZ, aabb.maxX, aabb.maxY, aabb.maxZ
++        );
++    }
++
++    /**
++     * Same as {@link #voxelShapeIntersectNoEmpty(VoxelShape, AABB)}, but uses the given offsets instead of the
++     * shape's own offsets. Passing the offsets a {@link VoxelShape#move(double, double, double)} would produce
++     * gives the same result as testing the moved shape, without creating it.
++     */
++    public static boolean voxelShapeIntersectNoEmpty(final VoxelShape voxel,
++                                                     final double off_x, final double off_y, final double off_z,
++                                                     final double aabbMinX, final double aabbMinY, final double aabbMinZ,
++                                                     final double aabbMaxX, final double aabbMaxY, final double aabbMaxZ) {
++        // Canvas end - reduce collision allocations
+         if (voxel.isEmpty()) {
+             return false;
+         }
+ 
+         // note: this function assumes that for any i in coords that coord[i + 1] - coord[i] > COLLISION_EPSILON is true
+ 
+-        // offsets that should be applied to coords
+-        final double off_x = ((CollisionVoxelShape)voxel).moonrise$offsetX();
+-        final double off_y = ((CollisionVoxelShape)voxel).moonrise$offsetY();
+-        final double off_z = ((CollisionVoxelShape)voxel).moonrise$offsetZ();
+-
+         final double[] coords_x = ((CollisionVoxelShape)voxel).moonrise$rootCoordinatesX();
+         final double[] coords_y = ((CollisionVoxelShape)voxel).moonrise$rootCoordinatesY();
+         final double[] coords_z = ((CollisionVoxelShape)voxel).moonrise$rootCoordinatesZ();
+@@ -427,7 +_,7 @@
+ 
+         final int floor_min_x = Math.max(
+                 0,
+-                findFloor(coords_x, off_x, aabb.minX + COLLISION_EPSILON, 0, size_x)
++                findFloor(coords_x, off_x, aabbMinX + COLLISION_EPSILON, 0, size_x) // Canvas - reduce collision allocations
+         );
+         if (floor_min_x >= size_x) {
+             // cannot intersect
+@@ -436,7 +_,7 @@
+ 
+         final int ceil_max_x = Math.min(
+                 size_x,
+-                findFloor(coords_x, off_x, aabb.maxX - COLLISION_EPSILON, floor_min_x, size_x) + 1
++                findFloor(coords_x, off_x, aabbMaxX - COLLISION_EPSILON, floor_min_x, size_x) + 1 // Canvas - reduce collision allocations
+         );
+         if (floor_min_x >= ceil_max_x) {
+             // cannot intersect
+@@ -445,7 +_,7 @@
+ 
+         final int floor_min_y = Math.max(
+                 0,
+-                findFloor(coords_y, off_y, aabb.minY + COLLISION_EPSILON, 0, size_y)
++                findFloor(coords_y, off_y, aabbMinY + COLLISION_EPSILON, 0, size_y) // Canvas - reduce collision allocations
+         );
+         if (floor_min_y >= size_y) {
+             // cannot intersect
+@@ -454,7 +_,7 @@
+ 
+         final int ceil_max_y = Math.min(
+                 size_y,
+-                findFloor(coords_y, off_y, aabb.maxY - COLLISION_EPSILON, floor_min_y, size_y) + 1
++                findFloor(coords_y, off_y, aabbMaxY - COLLISION_EPSILON, floor_min_y, size_y) + 1 // Canvas - reduce collision allocations
+         );
+         if (floor_min_y >= ceil_max_y) {
+             // cannot intersect
+@@ -463,7 +_,7 @@
+ 
+         final int floor_min_z = Math.max(
+                 0,
+-                findFloor(coords_z, off_z, aabb.minZ + COLLISION_EPSILON, 0, size_z)
++                findFloor(coords_z, off_z, aabbMinZ + COLLISION_EPSILON, 0, size_z) // Canvas - reduce collision allocations
+         );
+         if (floor_min_z >= size_z) {
+             // cannot intersect
+@@ -472,7 +_,7 @@
+ 
+         final int ceil_max_z = Math.min(
+                 size_z,
+-                findFloor(coords_z, off_z, aabb.maxZ - COLLISION_EPSILON, floor_min_z, size_z) + 1
++                findFloor(coords_z, off_z, aabbMaxZ - COLLISION_EPSILON, floor_min_z, size_z) + 1 // Canvas - reduce collision allocations
+         );
+         if (floor_min_z >= ceil_max_z) {
+             // cannot intersect
+@@ -661,12 +_,24 @@
+         if (single_aabb != null) {
+             return collideY(single_aabb, source, source_move);
+         }
+-        // note: this function assumes that for any i in coords that coord[i + 1] - coord[i] > COLLISION_EPSILON is true
++        // Canvas start - reduce collision allocations
++        return collideYVoxel(
++            target,
++            ((CollisionVoxelShape)target).moonrise$offsetX(), ((CollisionVoxelShape)target).moonrise$offsetY(), ((CollisionVoxelShape)target).moonrise$offsetZ(),
++            source, source_move
++        );
++    }
+ 
+-        // offsets that should be applied to coords
+-        final double off_x = ((CollisionVoxelShape)target).moonrise$offsetX();
+-        final double off_y = ((CollisionVoxelShape)target).moonrise$offsetY();
+-        final double off_z = ((CollisionVoxelShape)target).moonrise$offsetZ();
++    /**
++     * Same as {@link #collideY(VoxelShape, AABB, double)} for a shape without a single AABB representation, but
++     * uses the given offsets instead of the shape's own offsets. Passing the offsets a
++     * {@link VoxelShape#move(double, double, double)} would produce gives the same result as colliding with the
++     * moved shape, without creating it.
++     */
++    public static double collideYVoxel(final VoxelShape target, final double off_x, final double off_y, final double off_z,
++                                       final AABB source, final double source_move) {
++        // Canvas end - reduce collision allocations
++        // note: this function assumes that for any i in coords that coord[i + 1] - coord[i] > COLLISION_EPSILON is true
+ 
+         final double[] coords_x = ((CollisionVoxelShape)target).moonrise$rootCoordinatesX();
+         final double[] coords_y = ((CollisionVoxelShape)target).moonrise$rootCoordinatesY();
+@@ -1919,6 +_,10 @@
+         final BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
+         final CollisionContext collisionShape = new LazyEntityCollisionContext(entity);
+         final boolean useEntityCollisionShape = LazyEntityCollisionContext.useEntityCollisionShape(world, entity);
++        // Canvas start - reduce collision allocations
++        final io.canvasmc.canvas.WorldConfig canvasConfig = world.canvasConfig();
++        final boolean testBeforeMove = canvasConfig != null && canvasConfig.entities.collisionOptimizations.reduceCollisionAllocations;
++        // Canvas end - reduce collision allocations
+ 
+         // special cases:
+         if (minBlockY > maxBlockY) {
+@@ -2037,6 +_,84 @@
+                                     }
+ 
+                                     AABB singleAABB = ((CollisionVoxelShape)blockCollision).moonrise$getSingleAABBRepresentation();
++                                    // Canvas start - reduce collision allocations
++                                    if (testBeforeMove) {
++                                        if (singleAABB != null) {
++                                            // AABB#move followed by the AABB constructor
++                                            final double movedX1 = singleAABB.minX + (double)blockX;
++                                            final double movedY1 = singleAABB.minY + (double)blockY;
++                                            final double movedZ1 = singleAABB.minZ + (double)blockZ;
++                                            final double movedX2 = singleAABB.maxX + (double)blockX;
++                                            final double movedY2 = singleAABB.maxY + (double)blockY;
++                                            final double movedZ2 = singleAABB.maxZ + (double)blockZ;
++                                            final double movedMinX = Math.min(movedX1, movedX2);
++                                            final double movedMinY = Math.min(movedY1, movedY2);
++                                            final double movedMinZ = Math.min(movedZ1, movedZ2);
++                                            final double movedMaxX = Math.max(movedX1, movedX2);
++                                            final double movedMaxY = Math.max(movedY1, movedY2);
++                                            final double movedMaxZ = Math.max(movedZ1, movedZ2);
++
++                                            final boolean hit = blockCollision == Shapes.block()
++                                                ? aabb.intersects(movedMinX, movedMinY, movedMinZ, movedMaxX, movedMaxY, movedMaxZ)
++                                                : voxelShapeIntersect(aabb, movedMinX, movedMinY, movedMinZ, movedMaxX, movedMaxY, movedMaxZ);
++                                            if (io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++                                                final AABB moved = singleAABB.move((double)blockX, (double)blockY, (double)blockZ);
++                                                final boolean expected = blockCollision == Shapes.block() ? aabb.intersects(moved) : voxelShapeIntersect(aabb, moved);
++                                                io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.check("collisionGatherSingle", hit == expected, blockData, blockX, blockY, blockZ, aabb);
++                                            }
++                                            if (!hit) {
++                                                continue;
++                                            }
++
++                                            if (predicate != null) {
++                                                if (!predicate.test(blockData, mutablePos)) {
++                                                    continue;
++                                                }
++                                            }
++
++                                            if (checkOnly) {
++                                                return true;
++                                            } else {
++                                                ret = true;
++                                                intoAABB.add(new AABB(movedMinX, movedMinY, movedMinZ, movedMaxX, movedMaxY, movedMaxZ));
++                                                continue;
++                                            }
++                                        }
++
++                                        if (blockCollision.isEmpty()) {
++                                            continue;
++                                        }
++
++                                        final boolean hit = voxelShapeIntersectNoEmpty(
++                                            blockCollision,
++                                            io.canvasmc.canvas.world.entity.EntityCollisionMath.movedShapeOffset(((CollisionVoxelShape)blockCollision).moonrise$offsetX(), (double)blockX),
++                                            io.canvasmc.canvas.world.entity.EntityCollisionMath.movedShapeOffset(((CollisionVoxelShape)blockCollision).moonrise$offsetY(), (double)blockY),
++                                            io.canvasmc.canvas.world.entity.EntityCollisionMath.movedShapeOffset(((CollisionVoxelShape)blockCollision).moonrise$offsetZ(), (double)blockZ),
++                                            aabb.minX, aabb.minY, aabb.minZ, aabb.maxX, aabb.maxY, aabb.maxZ
++                                        );
++                                        if (io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++                                            final boolean expected = voxelShapeIntersectNoEmpty(blockCollision.move((double)blockX, (double)blockY, (double)blockZ), aabb);
++                                            io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.check("collisionGatherVoxel", hit == expected, blockData, blockX, blockY, blockZ, aabb);
++                                        }
++                                        if (!hit) {
++                                            continue;
++                                        }
++
++                                        if (predicate != null) {
++                                            if (!predicate.test(blockData, mutablePos)) {
++                                                continue;
++                                            }
++                                        }
++
++                                        if (checkOnly) {
++                                            return true;
++                                        } else {
++                                            ret = true;
++                                            intoVoxel.add(blockCollision.move((double)blockX, (double)blockY, (double)blockZ));
++                                            continue;
++                                        }
++                                    }
++                                    // Canvas end - reduce collision allocations
+                                     if (singleAABB != null) {
+                                         singleAABB = singleAABB.move((double)blockX, (double)blockY, (double)blockZ);
+ 

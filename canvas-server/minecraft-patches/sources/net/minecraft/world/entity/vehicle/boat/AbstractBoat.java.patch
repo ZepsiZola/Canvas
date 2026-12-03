@@ -1,0 +1,267 @@
+--- a/net/minecraft/world/entity/vehicle/boat/AbstractBoat.java
++++ b/net/minecraft/world/entity/vehicle/boat/AbstractBoat.java
+@@ -276,6 +_,17 @@
+             this.deltaRotation = 0.0F;
+         }
+ 
++        // Canvas start - skip unobserved vehicle event allocations
++        if (this.level().canvasConfig().entities.boats.skipUnobservedVehicleEventAllocations) {
++            this.canvas$callVehicleEvents();
++        } else {
++        if (this.canvas$hasLastLocation) {
++            // switched back, continue from the location tracked by canvas$callVehicleEvents
++            this.lastLocation = new org.bukkit.Location(this.canvas$lastLevel == null ? null : this.canvas$lastLevel.getWorld(), this.canvas$lastX, this.canvas$lastY, this.canvas$lastZ, this.canvas$lastYaw, this.canvas$lastPitch);
++            this.canvas$hasLastLocation = false;
++            this.canvas$lastLevel = null;
++        }
++        // Canvas end - skip unobserved vehicle event allocations
+         // CraftBukkit start
+         org.bukkit.Location to = org.bukkit.craftbukkit.util.CraftLocation.toBukkit(this.position(), this.level(), this.getYRot(), this.getXRot());
+         org.bukkit.entity.Vehicle vehicle = (org.bukkit.entity.Vehicle) this.getBukkitEntity();
+@@ -288,6 +_,7 @@
+         }
+         this.lastLocation = vehicle.getLocation();
+         // CraftBukkit end
++        } // Canvas - skip unobserved vehicle event allocations
+         this.applyEffectsFromBlocks();
+         this.applyEffectsFromBlocks();
+         this.tickBubbleColumn();
+@@ -343,6 +_,70 @@
+         }
+     }
+ 
++    // Canvas start - skip unobserved vehicle event allocations
++    private boolean canvas$hasLastLocation;
++    private @Nullable Level canvas$lastLevel;
++    private double canvas$lastX;
++    private double canvas$lastY;
++    private double canvas$lastZ;
++    private float canvas$lastYaw;
++    private float canvas$lastPitch;
++
++    // same events as the CraftBukkit block in tick, but locations and events are only created when listened to
++    private void canvas$callVehicleEvents() {
++        if (this.lastLocation != null) {
++            // switched from the CraftBukkit handling, continue from its last location
++            final org.bukkit.Location last = this.lastLocation;
++            this.canvas$lastLevel = last.isWorldLoaded() ? ((org.bukkit.craftbukkit.CraftWorld) last.getWorld()).getHandle() : null;
++            this.canvas$lastX = last.getX();
++            this.canvas$lastY = last.getY();
++            this.canvas$lastZ = last.getZ();
++            this.canvas$lastYaw = last.getYaw();
++            this.canvas$lastPitch = last.getPitch();
++            this.canvas$hasLastLocation = true;
++            this.lastLocation = null;
++        }
++
++        // the destination is read before any listener runs, as with the CraftBukkit handling
++        final Level toLevel = this.level();
++        final Vec3 toPosition = this.position();
++        final float toYaw = this.getYRot();
++        final float toPitch = this.getXRot();
++
++        org.bukkit.entity.Vehicle vehicle = null;
++        if (org.bukkit.event.vehicle.VehicleUpdateEvent.getHandlerList().getRegisteredListeners().length != 0) {
++            vehicle = (org.bukkit.entity.Vehicle) this.getBukkitEntity();
++            new org.bukkit.event.vehicle.VehicleUpdateEvent(vehicle).callEvent();
++        }
++
++        // Location#equals
++        if (this.canvas$hasLastLocation && !(this.canvas$lastLevel == toLevel
++            && Double.doubleToLongBits(this.canvas$lastX) == Double.doubleToLongBits(toPosition.x)
++            && Double.doubleToLongBits(this.canvas$lastY) == Double.doubleToLongBits(toPosition.y)
++            && Double.doubleToLongBits(this.canvas$lastZ) == Double.doubleToLongBits(toPosition.z)
++            && Float.floatToIntBits(this.canvas$lastPitch) == Float.floatToIntBits(toPitch)
++            && Float.floatToIntBits(this.canvas$lastYaw) == Float.floatToIntBits(toYaw))
++            && org.bukkit.event.vehicle.VehicleMoveEvent.getHandlerList().getRegisteredListeners().length != 0) {
++            if (vehicle == null) {
++                vehicle = (org.bukkit.entity.Vehicle) this.getBukkitEntity();
++            }
++            final org.bukkit.Location from = new org.bukkit.Location(this.canvas$lastLevel == null ? null : this.canvas$lastLevel.getWorld(), this.canvas$lastX, this.canvas$lastY, this.canvas$lastZ, this.canvas$lastYaw, this.canvas$lastPitch);
++            final org.bukkit.Location to = org.bukkit.craftbukkit.util.CraftLocation.toBukkit(toPosition, toLevel, toYaw, toPitch);
++            new org.bukkit.event.vehicle.VehicleMoveEvent(vehicle, from, to).callEvent();
++        }
++
++        // CraftEntity#getLocation, read after the listeners like the CraftBukkit handling
++        final Vec3 position = this.position();
++        this.canvas$lastLevel = this.level();
++        this.canvas$lastX = position.x;
++        this.canvas$lastY = position.y;
++        this.canvas$lastZ = position.z;
++        this.canvas$lastYaw = this.getBukkitYaw();
++        this.canvas$lastPitch = this.getXRot();
++        this.canvas$hasLastLocation = true;
++    }
++    // Canvas end - skip unobserved vehicle event allocations
++
+     private void tickBubbleColumn() {
+         if (this.level().isClientSide()) {
+             int clientBubbleTime = this.getBubbleTime();
+@@ -481,7 +_,7 @@
+                     pos.set(x, y, z);
+                     FluidState fluidState = this.level().getFluidState(pos);
+                     if (fluidState.is(FluidTags.WATER)) {
+-                        blockHeight = Math.max(blockHeight, fluidState.getHeight(this.level(), pos));
++                        blockHeight = Math.max(blockHeight, this.canvas$fluidHeight(fluidState, pos)); // Canvas - reduce collision allocations
+                     }
+ 
+                     if (blockHeight >= 1.0F) {
+@@ -498,8 +_,127 @@
+         return maxY + 1;
+     }
+ 
++    // Canvas start - reduce collision allocations
++    private float canvas$fluidHeight(final FluidState fluidState, final BlockPos pos) {
++        return this.canvas$reduceCollisionAllocations()
++            ? io.canvasmc.canvas.world.entity.EntityCollisionMath.fluidHeight(fluidState, this.level(), pos, this.canvas$scratchPos)
++            : fluidState.getHeight(this.level(), pos);
++    }
++
++    // Shapes.create of the ground friction box is a single box shape with exactly the box's bounds when it is not
++    // empty and at least one axis lies outside the 0 to 1 range, so it cannot be aligned to the 1/8 block grid
++    // (Shapes#findBits)
++    private static boolean canvas$groundFrictionBoxIsSingleShape(final AABB bb) {
++        final double boxY1 = bb.minY - 0.001;
++        final double boxMinX = Math.min(bb.minX, bb.maxX);
++        final double boxMinY = Math.min(boxY1, bb.minY);
++        final double boxMinZ = Math.min(bb.minZ, bb.maxZ);
++        final double boxMaxX = Math.max(bb.minX, bb.maxX);
++        final double boxMaxY = Math.max(boxY1, bb.minY);
++        final double boxMaxZ = Math.max(bb.minZ, bb.maxZ);
++        return !(boxMaxX - boxMinX < 1.0E-7) && !(boxMaxY - boxMinY < 1.0E-7) && !(boxMaxZ - boxMinZ < 1.0E-7)
++            && (boxMinX < -1.0E-7 || boxMaxX > 1.0000001 || boxMinY < -1.0E-7 || boxMaxY > 1.0000001 || boxMinZ < -1.0E-7 || boxMaxZ > 1.0000001);
++    }
++
++    // same as getGroundFriction, without creating the boat shape and a moved shape per block
++    private float canvas$getGroundFriction(final AABB bb) {
++        // new AABB(bb.minX, bb.minY - 0.001, bb.minZ, bb.maxX, bb.minY, bb.maxZ)
++        final double boxY1 = bb.minY - 0.001;
++        final double boxMinX = Math.min(bb.minX, bb.maxX);
++        final double boxMinY = Math.min(boxY1, bb.minY);
++        final double boxMinZ = Math.min(bb.minZ, bb.maxZ);
++        final double boxMaxX = Math.max(bb.minX, bb.maxX);
++        final double boxMaxY = Math.max(boxY1, bb.minY);
++        final double boxMaxZ = Math.max(bb.minZ, bb.maxZ);
++        // the single AABB representation of Shapes.create(box), root coordinates plus a zero offset
++        final double boatMinX = boxMinX + 0.0;
++        final double boatMinY = boxMinY + 0.0;
++        final double boatMinZ = boxMinZ + 0.0;
++        final double boatMaxX = boxMaxX + 0.0;
++        final double boatMaxY = boxMaxY + 0.0;
++        final double boatMaxZ = boxMaxZ + 0.0;
++
++        int x0 = Mth.floor(boxMinX) - 1;
++        int x1 = Mth.ceil(boxMaxX) + 1;
++        int y0 = Mth.floor(boxMinY) - 1;
++        int y1 = Mth.ceil(boxMaxY) + 1;
++        int z0 = Mth.floor(boxMinZ) - 1;
++        int z1 = Mth.ceil(boxMaxZ) + 1;
++        float friction = 0.0F;
++        int count = 0;
++        BlockPos.MutableBlockPos blockPos = this.canvas$scratchPos;
++
++        for (int x = x0; x < x1; x++) {
++            for (int z = z0; z < z1; z++) {
++                int edges = (x != x0 && x != x1 - 1 ? 0 : 1) + (z != z0 && z != z1 - 1 ? 0 : 1);
++                if (edges != 2) {
++                    for (int y = y0; y < y1; y++) {
++                        if (edges <= 0 || y != y0 && y != y1 - 1) {
++                            blockPos.set(x, y, z);
++                            BlockState blockState = this.level().getBlockState(blockPos);
++                            if (!(blockState.getBlock() instanceof LilyPadBlock)
++                                && canvas$collisionIntersectsBoat(blockState.getCollisionShape(this.level(), blockPos), x, y, z, boatMinX, boatMinY, boatMinZ, boatMaxX, boatMaxY, boatMaxZ)) {
++                                friction += blockState.getBlock().getFriction();
++                                count++;
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
++        return friction / count;
++    }
++
++    // Shapes.joinIsNotEmpty(shape.move(x, y, z), boatShape, BooleanOp.AND) for a single box boat shape
++    private static boolean canvas$collisionIntersectsBoat(final VoxelShape shape, final int x, final int y, final int z,
++                                                          final double boatMinX, final double boatMinY, final double boatMinZ,
++                                                          final double boatMaxX, final double boatMaxY, final double boatMaxZ) {
++        if (shape.isEmpty()) {
++            return false;
++        }
++        final ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape collisionShape = (ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape)shape;
++        // the offsets VoxelShape#move gives the moved shape
++        final double offsetX = io.canvasmc.canvas.world.entity.EntityCollisionMath.movedShapeOffset(collisionShape.moonrise$offsetX(), (double)x);
++        final double offsetY = io.canvasmc.canvas.world.entity.EntityCollisionMath.movedShapeOffset(collisionShape.moonrise$offsetY(), (double)y);
++        final double offsetZ = io.canvasmc.canvas.world.entity.EntityCollisionMath.movedShapeOffset(collisionShape.moonrise$offsetZ(), (double)z);
++        if (collisionShape.moonrise$getSingleAABBRepresentation() != null) {
++            // the single AABB representation of the moved shape, followed by the AABB constructor
++            final double[] coordsX = collisionShape.moonrise$rootCoordinatesX();
++            final double[] coordsY = collisionShape.moonrise$rootCoordinatesY();
++            final double[] coordsZ = collisionShape.moonrise$rootCoordinatesZ();
++            final double movedX1 = coordsX[0] + offsetX;
++            final double movedY1 = coordsY[0] + offsetY;
++            final double movedZ1 = coordsZ[0] + offsetZ;
++            final double movedX2 = coordsX[1] + offsetX;
++            final double movedY2 = coordsY[1] + offsetY;
++            final double movedZ2 = coordsZ[1] + offsetZ;
++            return ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersect(
++                Math.min(movedX1, movedX2), Math.min(movedY1, movedY2), Math.min(movedZ1, movedZ2),
++                Math.max(movedX1, movedX2), Math.max(movedY1, movedY2), Math.max(movedZ1, movedZ2),
++                boatMinX, boatMinY, boatMinZ, boatMaxX, boatMaxY, boatMaxZ
++            );
++        }
++        return ca.spottedleaf.moonrise.patches.collisions.CollisionUtil.voxelShapeIntersectNoEmpty(
++            shape, offsetX, offsetY, offsetZ, boatMinX, boatMinY, boatMinZ, boatMaxX, boatMaxY, boatMaxZ
++        );
++    }
++    // Canvas end - reduce collision allocations
++
+     public float getGroundFriction() {
+         AABB bb = this.getBoundingBox();
++        // Canvas start - reduce collision allocations
++        float canvas$frictionToVerify = 0.0F;
++        boolean canvas$verifyFriction = false;
++        if (this.canvas$reduceCollisionAllocations() && canvas$groundFrictionBoxIsSingleShape(bb)) {
++            final float fastFriction = this.canvas$getGroundFriction(bb);
++            if (!io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.ENABLED) {
++                return fastFriction;
++            }
++            canvas$frictionToVerify = fastFriction;
++            canvas$verifyFriction = true;
++        }
++        // Canvas end - reduce collision allocations
+         AABB box = new AABB(bb.minX, bb.minY - 0.001, bb.minZ, bb.maxX, bb.minY, bb.maxZ);
+         int x0 = Mth.floor(box.minX) - 1;
+         int x1 = Mth.ceil(box.maxX) + 1;
+@@ -531,6 +_,12 @@
+             }
+         }
+ 
++        // Canvas start - reduce collision allocations
++        if (canvas$verifyFriction) {
++            final float expected = friction / count;
++            io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.check("getGroundFriction", io.canvasmc.canvas.world.entity.CollisionOptimizationVerifier.sameBits(canvas$frictionToVerify, expected), this, bb, canvas$frictionToVerify, expected);
++        }
++        // Canvas end - reduce collision allocations
+         return friction / count;
+     }
+ 
+@@ -552,7 +_,7 @@
+                     pos.set(x, y, z);
+                     FluidState fluidState = this.level().getFluidState(pos);
+                     if (fluidState.is(FluidTags.WATER)) {
+-                        float height = y + fluidState.getHeight(this.level(), pos);
++                        float height = y + this.canvas$fluidHeight(fluidState, pos); // Canvas - reduce collision allocations
+                         this.waterLevel = Math.max(height, this.waterLevel);
+                         inWater |= bb.minY < height;
+                     }
+@@ -580,7 +_,7 @@
+                 for (int z = z0; z < z1; z++) {
+                     pos.set(x, y, z);
+                     FluidState fluidState = this.level().getFluidState(pos);
+-                    if (fluidState.is(FluidTags.WATER) && maxY < pos.getY() + fluidState.getHeight(this.level(), pos)) {
++                    if (fluidState.is(FluidTags.WATER) && maxY < pos.getY() + this.canvas$fluidHeight(fluidState, pos)) { // Canvas - reduce collision allocations
+                         if (!fluidState.isSource()) {
+                             return AbstractBoat.Status.UNDER_FLOWING_WATER;
+                         }
